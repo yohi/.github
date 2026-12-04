@@ -129,6 +129,9 @@ class Adoption(unittest.TestCase):
             self.plan()
         self.assertEqual(ignored.read_text(), "do not overwrite")
         ignored.unlink()
+        with self.assertRaises(cli.Rejected):
+            self.plan()
+        self.assertFalse(ignored.exists())
         git(self.repo, "branch", "-m", "main")
         with self.assertRaises(cli.Rejected):
             self.plan()
@@ -148,6 +151,25 @@ class Adoption(unittest.TestCase):
         self.spec["jobs"][0]["inputs"]["commands"] = "npm run different"
         with self.assertRaises(cli.Rejected):
             self.plan(update=True)
+
+    def test_update_only_changes_approved_source_ref(self):
+        self.spec["jobs"] = [{"id": "baseline", "workflow": "common-baseline"}]
+        plan = self.plan()
+        cli.apply_plan(plan, plan["approval_digest"])
+        git(self.repo, "add", self.spec["path"])
+        git(self.repo, "commit", "-m", "caller")
+        source = Path(self.temp.name) / "central"
+        subprocess.run(["git", "clone", "--no-hardlinks", "--quiet", str(ROOT), str(source)],
+                       check=True, capture_output=True)
+        git(source, "remote", "set-url", "origin", "https://github.com/yohi/.github.git")
+        git(source, "config", "user.name", "fixture")
+        git(source, "config", "user.email", "fixture@example.invalid")
+        git(source, "commit", "--allow-empty", "-m", "new source revision")
+        ref = git(source, "rev-parse", "HEAD")
+        self.spec["mode"] = "replace"
+        updated = cli.make_plan(self.repo, source, ref, self.spec, update=True)
+        self.assertEqual(cli.apply_plan(updated, updated["approval_digest"])["approved_bytes"], "PASS")
+        self.assertIn("@" + ref, (self.repo / self.spec["path"]).read_text())
 
     def test_untrusted_yaml_duplicate_and_on_key(self):
         self.assertIn("on", cli.parse_yaml("on: push\njobs: {}\n"))

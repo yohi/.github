@@ -4,7 +4,7 @@ Requirements: Python >=3.11, Git, uv (recommended). PyYAML 6.0.3 is pinned in th
 
 The skill is portable as a directory; use a separate trusted local checkout of yohi/.github as --source. Verify its SHA against the official merged GitHub branch independently before use. The CLI checks the local origin spelling and exact Git commit but cannot establish remote authenticity. It never fetches, commits, pushes, changes settings, reads secrets, or runs target project commands. Dependency installation by uv and user-directed cloning are separate operations.
 
-From an authorized feature branch, with an absolute path to the CLI:
+From an authorized feature/ or feat/ branch, with an absolute path to the CLI:
 
     uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py inspect --repo /work/justice
     uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py catalog --source /trusted/.github --source-ref APPROVED_SHA

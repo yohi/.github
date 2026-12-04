@@ -458,7 +458,10 @@ def patch_for(path, before, after):
 def make_plan(repo, source, ref, spec, *, clean=True, update=False):
     ident = identity(repo)
     require(ident["branch"], "Use a named target branch, not detached HEAD")
-    require(ident["branch"] not in ("master", "main"), "Use an approved feature branch")
+    require(ident["branch"].startswith(("feature/", "feat/")), "Use an approved feature/ or feat/ branch")
+    default = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
+    if default.returncode == 0:
+        require(default.stdout.decode().strip() != "origin/" + ident["branch"], "Default branch is not an adoption target")
     require(repo != source, "Target and central source must be separate checkouts")
     if clean:
         require(not status_bytes(repo), "Target worktree/index must be clean (including untracked files)")
@@ -491,6 +494,8 @@ def make_plan(repo, source, ref, spec, *, clean=True, update=False):
         require(path not in paths, "Existing workflow: use explicit replace or another path")
         if clean:
             require(not target.exists(), "Target already exists, including ignored files")
+            ignored = git(repo, "check-ignore", "--quiet", "--", path, check=False)
+            require(ignored.returncode == 1, "Target is ignored or ignore status is unknown")
     after = MARKER + yaml.safe_dump(new, sort_keys=False, allow_unicode=True, width=1000)
     require(before != after, "No changes")
     patch = patch_for(path, before, after)
@@ -549,7 +554,7 @@ def verify_plan(plan, *, run_lint=True):
     changed = status_bytes(repo).split(b"\0")
     expected = (b"?? " if body["spec"].get("mode", "add") == "add" else b" M ") + path.encode()
     require([x for x in changed if x] == [expected], "Unexpected worktree/index changes")
-    git(repo, "diff", "--check", "HEAD", "--")
+    git(repo, "diff", "--no-ext-diff", "--no-textconv", "--check", "HEAD", "--")
     require(not any(line.endswith((" ", "\t")) for line in target.read_text().splitlines()), "Whitespace errors")
     lint = "NOT_REQUESTED"
     if run_lint:
