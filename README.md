@@ -15,3 +15,10 @@
 - [Documentation Architecture Standard](./docs/documentation-architecture.md) / [日本語](./docs/documentation-architecture.ja.md) — `yohi/*` における README、SPEC、AGENTS、`docs/` の責務、命名、言語、SSOT の共通標準
 - [Repository Label Sync](./docs/repository-label-sync.md) — GitHub App の権限、Secrets/Variables、同期ルール、dry-run、障害時の挙動
 - [OpenCodeReview GitHub Actions セットアップガイド](./docs/OPEN_CODE_REVIEW_SETUP.md) — 呼び出し側の Secrets 設定、Reusable Workflow の `with:` パラメータ、トラブルシューティングなど
+
+
+## 共通 CI/CD (Phase 1–3)
+
+- [共通 CI/CD 利用契約](./docs/common-ci-cd.md)
+- [呼び出しテンプレート](./templates/)
+- `common-*` reusable workflows: baseline / security / coverage / release / package publish / release assets.

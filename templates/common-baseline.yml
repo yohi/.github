@@ -1,0 +1,10 @@
+# Replace REF with an approved full commit SHA before copying into .github/workflows.
+name: Common baseline
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    uses: yohi/.github/.github/workflows/common-baseline.yml@REF

@@ -1,0 +1,26 @@
+# Example job fragment: merge with a caller-owned release and build job.
+# Build the exact release commit, run tests, npm pack --ignore-scripts,
+# and upload artifact release-package with a single known tarball name.
+# build must expose asset_file and require release_created == 'true'.
+jobs:
+  publish:
+    needs: [release, build]
+    if: ${{ needs.release.outputs.release_created == 'true' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: yohi/.github/.github/workflows/common-publish-npm.yml@REF
+    with:
+      tag: ${{ needs.release.outputs.tag_name }}
+      artifact_name: release-package
+      asset_file: ${{ needs.build.outputs.asset_file }}
+  assets:
+    needs: [release, build, publish]
+    if: ${{ needs.release.outputs.release_created == 'true' }}
+    permissions:
+      contents: write
+    uses: yohi/.github/.github/workflows/common-release-assets.yml@REF
+    with:
+      tag: ${{ needs.release.outputs.tag_name }}
+      artifact_name: release-package
+      asset_file: ${{ needs.build.outputs.asset_file }}

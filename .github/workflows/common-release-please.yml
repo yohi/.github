@@ -1,0 +1,508 @@
+name: Common Release Please
+on:
+  workflow_call:
+    inputs:
+      label_driven:
+        type: boolean
+        default: false
+    outputs:
+      release_created:
+        value: ${{ jobs.release.outputs.release_created }}
+      tag_name:
+        value: ${{ jobs.release.outputs.tag_name }}
+permissions:
+  contents: read
+jobs:
+  release:
+    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: common-release-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7
+        id: release
+        with:
+          target-branch: ${{ github.event.repository.default_branch }}
+          config-file: .release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-pull-request: ${{ inputs.label_driven }}
+  label-pr:
+    needs: release
+    if: >-
+      ${{ !cancelled() && inputs.label_driven && (needs.release.result == 'success' || needs.release.result == 'skipped') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'release-please--') && startsWith(github.event.label.name, 'release: '))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    concurrency:
+      group: common-release-label-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Prepare trusted release policy (embedded from common workflow)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/common-release"
+          cat > "$RUNNER_TEMP/common-release/release-version-guard.mjs" <<'COMMON_RELEASE_EOF'
+          import { readFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+          import { resolve } from "node:path";
+
+          // SemVer 2.0.0 without build metadata (release-please never emits it).
+          const NUMERIC = "0|[1-9][0-9]*";
+          const PRERELEASE_ID = `(?:${NUMERIC}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`;
+          const VERSION_PATTERN = new RegExp(
+            `^(${NUMERIC})\\.(${NUMERIC})\\.(${NUMERIC})(?:-(${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*))?$`,
+          );
+          const NUMERIC_ID = /^(0|[1-9][0-9]*)$/;
+
+          export function parseSemVer(version) {
+            const match = typeof version === "string" ? VERSION_PATTERN.exec(version) : null;
+            if (match === null) {
+              throw new RangeError(`Invalid semantic version: ${version}`);
+            }
+
+            const core = match.slice(1, 4).map(Number);
+            if (!core.every(Number.isSafeInteger)) {
+              throw new RangeError(`Version component exceeds the safe integer range: ${version}`);
+            }
+            const pre = match[4] === undefined ? [] : match[4].split(".");
+            if (pre.some((id) => NUMERIC_ID.test(id) && !Number.isSafeInteger(Number(id)))) {
+              throw new RangeError(`Prerelease identifier exceeds the safe integer range: ${version}`);
+            }
+            return { core, pre };
+          }
+
+          function comparePrerelease(left, right) {
+            // A version without prerelease identifiers has higher precedence.
+            if (left.length === 0 && right.length === 0) return 0;
+            if (left.length === 0) return 1;
+            if (right.length === 0) return -1;
+
+            const length = Math.min(left.length, right.length);
+            for (let index = 0; index < length; index += 1) {
+              const a = left[index];
+              const b = right[index];
+              const aNumeric = NUMERIC_ID.test(a);
+              const bNumeric = NUMERIC_ID.test(b);
+              if (aNumeric && bNumeric) {
+                if (Number(a) !== Number(b)) return Number(a) < Number(b) ? -1 : 1;
+              } else if (aNumeric !== bNumeric) {
+                return aNumeric ? -1 : 1;
+              } else if (a !== b) {
+                return a < b ? -1 : 1;
+              }
+            }
+            if (left.length === right.length) return 0;
+            return left.length < right.length ? -1 : 1;
+          }
+
+          export function compareVersions(left, right) {
+            const a = parseSemVer(left);
+            const b = parseSemVer(right);
+            for (let index = 0; index < 3; index += 1) {
+              if (a.core[index] < b.core[index]) return -1;
+              if (a.core[index] > b.core[index]) return 1;
+            }
+            return comparePrerelease(a.pre, b.pre);
+          }
+
+          /** A release candidate must be strictly newer than the latest release. */
+          export function isCandidateVersionAllowed(candidate, latest) {
+            return compareVersions(candidate, latest) > 0;
+          }
+
+          function versionsFromTags(tags) {
+            const versions = [];
+            for (const tag of tags) {
+              if (!tag.startsWith("v")) continue;
+              const version = tag.slice(1);
+              try {
+                parseSemVer(version);
+              } catch {
+                continue;
+              }
+              versions.push(version);
+            }
+            return versions;
+          }
+
+          /** Highest SemVer version among release tags (independent of git ref sort order). */
+          export function selectLatestVersion(tags) {
+            const versions = versionsFromTags(tags);
+            if (versions.length === 0) {
+              throw new RangeError("No release tag (vX.Y.Z[-prerelease]) is available for comparison.");
+            }
+            return versions.reduce((best, version) => (compareVersions(version, best) > 0 ? version : best));
+          }
+
+          export function assertNoTagCollision(candidate, tags) {
+            parseSemVer(candidate);
+            if (tags.includes(`v${candidate}`)) {
+              throw new RangeError(`Release tag v${candidate} already exists`);
+            }
+          }
+
+          export function assertPackageManifestMatch(packageVersion, manifest) {
+            const manifestVersion = manifest?.["."];
+            if (manifestVersion !== packageVersion) {
+              throw new RangeError(
+                `Version mismatch: package.json=${packageVersion} manifest=${String(manifestVersion)}`,
+              );
+            }
+          }
+
+          /** Maps a version to its npm dist-tag / GitHub prerelease flag; fails closed on tag mismatch. */
+          export function resolveReleaseChannel(version, tag) {
+            const { pre } = parseSemVer(version);
+            if (tag !== `v${version}`) {
+              throw new RangeError(`Tag ${String(tag)} does not match package version v${version}`);
+            }
+            const prerelease = pre.length > 0;
+            return { distTag: prerelease ? "next" : "latest", prerelease };
+          }
+
+          function readJson(path) {
+            return JSON.parse(readFileSync(path, "utf8"));
+          }
+
+          function readTags(path) {
+            return readFileSync(path, "utf8")
+              .split("\n")
+              .map((line) => line.trim())
+              .filter((line) => line.length > 0);
+          }
+
+          function parseFlags(args, allowed) {
+            const flags = {};
+            for (let index = 0; index < args.length; index += 2) {
+              const name = args[index];
+              const value = args[index + 1];
+              if (!allowed.includes(name) || value === undefined || value.length === 0 || name in flags) {
+                throw new TypeError(`Unexpected or incomplete argument: ${String(name)}`);
+              }
+              flags[name] = value;
+            }
+            for (const name of allowed) {
+              if (!(name in flags)) throw new TypeError(`Missing required argument: ${name}`);
+            }
+            return flags;
+          }
+
+          function run(args) {
+            const [mode, ...rest] = args;
+            if (mode === "check") {
+              const flags = parseFlags(rest, ["--package", "--manifest", "--tags-file"]);
+              const candidate = readJson(flags["--package"]).version;
+              parseSemVer(candidate);
+              assertPackageManifestMatch(candidate, readJson(flags["--manifest"]));
+              const tags = readTags(flags["--tags-file"]);
+              assertNoTagCollision(candidate, tags);
+              const latest = selectLatestVersion(tags);
+              if (!isCandidateVersionAllowed(candidate, latest)) {
+                throw new RangeError(
+                  `Release candidate ${candidate} is not newer than latest released version ${latest}`,
+                );
+              }
+              return "";
+            }
+            if (mode === "channel") {
+              const flags = parseFlags(rest, ["--version", "--tag"]);
+              const { distTag, prerelease } = resolveReleaseChannel(flags["--version"], flags["--tag"]);
+              return `dist_tag=${distTag}\nprerelease=${String(prerelease)}\n`;
+            }
+
+            const flags = parseFlags(args, ["--candidate", "--latest"]);
+            if (!isCandidateVersionAllowed(flags["--candidate"], flags["--latest"])) {
+              throw new RangeError(
+                `Release candidate ${flags["--candidate"]} is not newer than latest released version ${flags["--latest"]}`,
+              );
+            }
+            return "";
+          }
+
+          function main() {
+            try {
+              process.stdout.write(run(process.argv.slice(2)));
+            } catch (error) {
+              if (!(error instanceof Error)) throw error;
+              process.stderr.write(`${error.message}\n`);
+              process.exitCode = 1;
+            }
+          }
+
+          if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+            main();
+          }
+          COMMON_RELEASE_EOF
+          cat > "$RUNNER_TEMP/common-release/release-label-resolver.mjs" <<'COMMON_RELEASE_EOF'
+          import { readFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+          import { resolve } from "node:path";
+          import {
+            assertNoTagCollision,
+            compareVersions,
+            isCandidateVersionAllowed,
+            parseSemVer,
+            selectLatestVersion,
+          } from "./release-version-guard.mjs";
+
+          const LABEL_PREFIX = "release: ";
+          const BUMPS = ["major", "minor", "patch"];
+          const CHANNELS = ["alpha", "beta", "rc", "stable"];
+          const EXPLICIT = /^version=((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/;
+
+          /** Parses `release: ...` labels. Returns null when none are present; throws on any conflict. */
+          export function parseReleaseLabels(labels) {
+            const release = labels.filter((name) => typeof name === "string" && name.startsWith("release:"));
+            if (release.length === 0) return null;
+
+            const bumps = [];
+            const channels = [];
+            const explicit = [];
+            for (const name of release) {
+              if (!name.startsWith(LABEL_PREFIX)) throw new RangeError(`Malformed release label: ${name}`);
+              const value = name.slice(LABEL_PREFIX.length);
+              if (BUMPS.includes(value)) bumps.push(value);
+              else if (CHANNELS.includes(value)) channels.push(value);
+              else if (EXPLICIT.test(value)) explicit.push(EXPLICIT.exec(value)[1]);
+              else throw new RangeError(`Unknown release label: ${name}`);
+            }
+            if (bumps.length > 1) throw new RangeError("Conflicting release labels: more than one bump label");
+            if (channels.length > 1) throw new RangeError("Conflicting release labels: more than one channel label");
+            if (explicit.length > 1) throw new RangeError("Conflicting release labels: more than one version label");
+            if (explicit.length === 1 && bumps.length === 1) {
+              throw new RangeError("Conflicting release labels: explicit version excludes major/minor/patch");
+            }
+            if (channels.length === 0) throw new RangeError("A channel label (alpha/beta/rc/stable) is required");
+            return { bump: bumps[0] ?? null, channel: channels[0], explicitVersion: explicit[0] ?? null };
+          }
+
+          function coreOf(version) {
+            return parseSemVer(version).core;
+          }
+
+          function coreString(core) {
+            return core.join(".");
+          }
+
+          function bumpCore(core, bump) {
+            const [major, minor, patch] = core;
+            if (bump === "major") return [major + 1, 0, 0];
+            if (bump === "minor") return [major, minor + 1, 0];
+            return [major, minor, patch + 1];
+          }
+
+          /** Next `<core>-<channel>.N` where N follows the highest published tag of that series. */
+          function nextPrerelease(core, channel, versions) {
+            const prefix = `${coreString(core)}-${channel}.`;
+            let highest = 0;
+            for (const version of versions) {
+              if (!version.startsWith(prefix)) continue;
+              const rest = version.slice(prefix.length);
+              if (/^(0|[1-9][0-9]*)$/.test(rest)) highest = Math.max(highest, Number(rest));
+            }
+            return `${prefix}${highest + 1}`;
+          }
+
+          function releaseVersions(tags) {
+            return tags
+              .filter((tag) => tag.startsWith("v"))
+              .map((tag) => tag.slice(1))
+              .filter((version) => {
+                try {
+                  parseSemVer(version);
+                  return true;
+                } catch {
+                  return false;
+                }
+              });
+          }
+
+          /**
+           * Resolves the next release version from published tags and a label selection.
+           * Pure and idempotent: unpublished candidates never influence the result.
+           */
+          export function resolveTargetVersion(tags, selection) {
+            const versions = releaseVersions(tags);
+            const latest = selectLatestVersion(tags);
+            const stables = versions.filter((version) => parseSemVer(version).pre.length === 0);
+            const latestStable = stables.length === 0 ? null : stables.reduce((a, b) => (compareVersions(b, a) > 0 ? b : a));
+            const { bump, channel, explicitVersion } = selection;
+
+            let core;
+            if (explicitVersion !== null) {
+              core = coreOf(explicitVersion);
+            } else if (bump !== null) {
+              core = bumpCore(latestStable === null ? [0, 0, 0] : coreOf(latestStable), bump);
+            } else {
+              // Continue or promote an active prerelease series; never guess between series.
+              const baseline = latestStable === null ? null : coreString(coreOf(latestStable));
+              const activeCores = new Set();
+              for (const version of versions) {
+                const parsed = parseSemVer(version);
+                if (parsed.pre.length === 0) continue;
+                if (latestStable !== null && compareVersions(coreString(parsed.core), latestStable) <= 0) continue;
+                activeCores.add(coreString(parsed.core));
+              }
+              if (activeCores.size === 0) {
+                throw new RangeError(
+                  `No active prerelease series after ${baseline ?? "the first release"}: add a major/minor/patch or version=X.Y.Z label`,
+                );
+              }
+              if (activeCores.size > 1) {
+                throw new RangeError(
+                  `Ambiguous prerelease series (${[...activeCores].sort().join(", ")}): specify release: version=X.Y.Z`,
+                );
+              }
+              core = coreOf(`${[...activeCores][0]}`);
+            }
+
+            const candidate = channel === "stable" ? coreString(core) : nextPrerelease(core, channel, versions);
+            assertNoTagCollision(candidate, tags);
+            if (!isCandidateVersionAllowed(candidate, latest)) {
+              throw new RangeError(`Resolved version ${candidate} is not newer than latest released version ${latest}`);
+            }
+            return candidate;
+          }
+
+          /**
+           * Every release label must have been applied by an actor with write access.
+           * `events`: [{label, actor}] in chronological order; `permissions`: {login: permission}.
+           */
+          export function assertLabelsAuthorized(labels, events, permissions) {
+            for (const name of labels.filter((label) => label.startsWith("release:"))) {
+              const applied = events.filter((event) => event.label === name);
+              const last = applied[applied.length - 1];
+              if (last === undefined || typeof last.actor !== "string") {
+                throw new RangeError(`Release label has no attributable actor: ${name}`);
+              }
+              const permission = permissions[last.actor];
+              if (permission !== "admin" && permission !== "write" && permission !== "maintain") {
+                throw new RangeError(`Release label applied without write permission: ${name}`);
+              }
+            }
+          }
+
+          function readJson(path) {
+            return JSON.parse(readFileSync(path, "utf8"));
+          }
+
+          function parseFlags(args, required, optional) {
+            const flags = {};
+            for (let index = 0; index < args.length; index += 2) {
+              const name = args[index];
+              const value = args[index + 1];
+              if (![...required, ...optional].includes(name) || value === undefined || name in flags) {
+                throw new TypeError(`Unexpected or incomplete argument: ${String(name)}`);
+              }
+              flags[name] = value;
+            }
+            for (const name of required) if (!(name in flags)) throw new TypeError(`Missing required argument: ${name}`);
+            return flags;
+          }
+
+          /** Prints `release_as=<version>` or an empty value when no release label is selected. */
+          function run(args) {
+            const [mode, ...rest] = args;
+            if (mode !== "resolve") throw new TypeError("Usage: release-label-resolver.mjs resolve --tags-file F --labels-file F [--events-file F --permissions-file F]");
+            const flags = parseFlags(rest, ["--tags-file", "--labels-file"], ["--events-file", "--permissions-file"]);
+            const labels = readJson(flags["--labels-file"]);
+            if (!Array.isArray(labels) || !labels.every((label) => typeof label === "string")) {
+              throw new TypeError("labels file must be a JSON array of strings");
+            }
+            const selection = parseReleaseLabels(labels);
+            if (selection === null) return "release_as=\n";
+            if (!("--events-file" in flags) || !("--permissions-file" in flags)) {
+              throw new TypeError("--events-file and --permissions-file are required when release labels are present");
+            }
+            assertLabelsAuthorized(labels, readJson(flags["--events-file"]), readJson(flags["--permissions-file"]));
+            const tags = readFileSync(flags["--tags-file"], "utf8").split("\n").map((l) => l.trim()).filter(Boolean);
+            return `release_as=${resolveTargetVersion(tags, selection)}\n`;
+          }
+
+          function main() {
+            try {
+              process.stdout.write(run(process.argv.slice(2)));
+            } catch (error) {
+              if (!(error instanceof Error)) throw error;
+              process.stderr.write(`${error.message}\n`);
+              process.exitCode = 1;
+            }
+          }
+
+          if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+            main();
+          }
+          COMMON_RELEASE_EOF
+          cat > "$RUNNER_TEMP/common-release/release-pr-context.sh" <<'COMMON_RELEASE_EOF'
+          #!/usr/bin/env bash
+          # Collects read-only release PR context for scripts/release-label-resolver.mjs.
+          # Usage: release-pr-context.sh <pr-number> <output-dir>
+          # Requires: GH_TOKEN, GITHUB_REPOSITORY, gh, jq, git (full tag history).
+          set -euo pipefail
+
+          pr_number="$1"
+          out_dir="$2"
+          [[ "$pr_number" =~ ^[0-9]+$ ]] || { echo "Invalid PR number" >&2; exit 1; }
+          mkdir -p "$out_dir"
+
+          git tag --list 'v[0-9]*' > "$out_dir/tags.txt"
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${pr_number}" --jq '[.labels[].name]' > "$out_dir/labels.json"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${pr_number}/events" \
+            --jq '[.[] | select(.event == "labeled") | {label: .label.name, actor: .actor.login}]' |
+            jq -s 'add // []' > "$out_dir/events.json"
+
+          permissions='{}'
+          while IFS= read -r actor; do
+            permission="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${actor}/permission" --jq '.permission' 2>/dev/null || echo none)"
+            permissions="$(jq -c --arg actor "$actor" --arg permission "$permission" '. + {($actor): $permission}' <<<"$permissions")"
+          done < <(jq -r '[.[].actor | select(type == "string" and length > 0)] | unique | .[]' "$out_dir/events.json")
+          printf '%s\n' "$permissions" > "$out_dir/permissions.json"
+          COMMON_RELEASE_EOF
+      - name: Resolve authorized release labels and update release PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_SENDER: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+            permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$EVENT_SENDER/permission" --jq '.permission')
+            case "$permission" in admin|write|maintain) ;; *) echo 'Unauthorized label event'; exit 1;; esac
+          fi
+          policy="$RUNNER_TEMP/common-release"
+          prs=$(gh pr list --base "$DEFAULT_BRANCH" --state open --limit 100 --json number,headRefName,headRepositoryOwner,isCrossRepository --jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("release-please--")))]')
+          count=$(jq length <<<"$prs")
+          [[ "$count" -le 1 ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+            [[ "$count" == 1 ]] || exit 0
+            [[ "$(jq -r '.[0].number' <<<"$prs")" == "$EVENT_PR" ]] || exit 0
+          fi
+          args=(release-pr --token "$GH_TOKEN" --repo-url "$GITHUB_REPOSITORY" --target-branch "$DEFAULT_BRANCH" --config-file .release-please-config.json --manifest-file .release-please-manifest.json)
+          if [[ "$count" == 1 ]]; then
+            number=$(jq -r '.[0].number' <<<"$prs")
+            bash "$policy/release-pr-context.sh" "$number" "$RUNNER_TEMP/release-context"
+            result=$(node "$policy/release-label-resolver.mjs" resolve --tags-file "$RUNNER_TEMP/release-context/tags.txt" --labels-file "$RUNNER_TEMP/release-context/labels.json" --events-file "$RUNNER_TEMP/release-context/events.json" --permissions-file "$RUNNER_TEMP/release-context/permissions.json")
+            version=${result#release_as=}
+            if [[ -n "$version" ]]; then args+=(--release-as "$version"); fi
+          fi
+          npx --yes release-please@17.6.0 "${args[@]}"
