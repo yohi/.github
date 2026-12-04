@@ -1,0 +1,51 @@
+name: Common network-disabled non-root tests
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      commands:
+        type: string
+        required: true
+      image:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: >-
+      ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate working directory
+        shell: bash
+        env:
+          DIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DIR" && "$DIR" != /* ]]
+          resolved=$(realpath -e -- "$GITHUB_WORKSPACE/$DIR")
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
+          test -d "$resolved"
+      - name: Run tests in network-disabled container
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          IMAGE: ${{ inputs.image }}
+          COMMANDS: ${{ inputs.commands }}
+        run: |
+          [[ "$IMAGE" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]
+          test -n "$COMMANDS"
+          docker pull "$IMAGE"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --tmpfs /tmp:rw,nosuid,nodev,size=128m --env HOME=/tmp --env PYTHONDONTWRITEBYTECODE=1 --env AWS_EC2_METADATA_DISABLED=true \
+            --mount "type=bind,source=$PWD,target=/workspace,readonly" \
+            --workdir /workspace --entrypoint /bin/sh "$IMAGE" -ec "$COMMANDS"

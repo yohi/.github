@@ -1,0 +1,23 @@
+# Example only. Build/test and package the exact trusted revision before deployment.
+name: Cloudflare deployment
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'Replace with verified build, tests and deployment-payload upload'
+          exit 1
+  deploy:
+    needs: build
+    uses: yohi/.github/.github/workflows/common-deploy-cloudflare.yml@REF
+    with:
+      account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      worker_name: REPLACE_WORKER
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

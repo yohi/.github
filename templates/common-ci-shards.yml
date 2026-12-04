@@ -1,0 +1,12 @@
+name: Sharded CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: yohi/.github/.github/workflows/common-ci-test-shards.yml@REF
+    with:
+      shards: 4
+      commands: npm run test:ci:shard -- --shard="$SHARD_INDEX/$SHARD_TOTAL"

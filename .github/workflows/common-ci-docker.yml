@@ -1,0 +1,65 @@
+name: Common Docker build and smoke
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      dockerfile:
+        type: string
+        default: "Dockerfile"
+      compose_file:
+        type: string
+        default: ""
+      smoke_command:
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  docker:
+    if: >-
+      ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate working directory
+        shell: bash
+        env:
+          DIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DIR" && "$DIR" != /* ]]
+          resolved=$(realpath -e -- "$GITHUB_WORKSPACE/$DIR")
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
+          test -d "$resolved"
+      - name: Validate Compose and build without credentials
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          COMPOSE_FILE: ${{ inputs.compose_file }}
+        run: |
+          [[ "$DOCKERFILE" != /* && "$DOCKERFILE" != -* ]]
+          test -f "$DOCKERFILE"
+          if [[ -n "$COMPOSE_FILE" ]]; then
+            [[ "$COMPOSE_FILE" != /* && "$COMPOSE_FILE" != -* ]]
+            test -f "$COMPOSE_FILE"
+            docker compose -f "$COMPOSE_FILE" config --quiet
+          fi
+          docker build --pull --file "$DOCKERFILE" --tag common-ci:local .
+      - name: Optional isolated non-root smoke test
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          SMOKE: ${{ inputs.smoke_command }}
+        run: |
+          if [[ -n "$SMOKE" ]]; then
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --tmpfs /tmp:rw,nosuid,nodev,size=128m --env HOME=/tmp --env PYTHONDONTWRITEBYTECODE=1 --env AWS_EC2_METADATA_DISABLED=true --entrypoint /bin/sh common-ci:local -ec "$SMOKE"
+          fi

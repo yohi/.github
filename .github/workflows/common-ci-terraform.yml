@@ -1,0 +1,49 @@
+name: Common Terraform validation
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      terraform_version:
+        type: string
+        default: "1.16.4"
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: >-
+      ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate working directory
+        shell: bash
+        env:
+          DIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DIR" && "$DIR" != /* ]]
+          resolved=$(realpath -e -- "$GITHUB_WORKSPACE/$DIR")
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
+          test -d "$resolved"
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+          terraform_wrapper: false
+      - name: Format and validate without backend or cloud credentials
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          export TF_IN_AUTOMATION=1 TF_INPUT=0 AWS_EC2_METADATA_DISABLED=true
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
+          terraform fmt -check -recursive
+          test -f .terraform.lock.hcl
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate -no-color
