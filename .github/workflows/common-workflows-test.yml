@@ -7,7 +7,7 @@ on:
       - 'tests/common-release/**'
       - 'templates/**'
   push:
-    branches: [master]
+    branches: [master, 'feature/common-ci-cd-phase-1-3']
     paths:
       - '.github/workflows/common-*.yml'
       - 'scripts/common-release/**'
