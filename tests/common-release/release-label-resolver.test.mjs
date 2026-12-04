@@ -128,3 +128,23 @@ test("CLI fails closed on unauthorized or conflicting labels", () => {
   assert.equal(bad.stdout, "");
   assert.equal(runCli({ tags: "v4.3.1\n", labels: ["release: major", "release: minor", "release: rc"] }).status, 1);
 });
+
+test("latest null actor rejects a previously authorized label; later writer restores authorization", () => {
+  const labels = ["release: major", "release: rc"];
+  const events = [
+    { label: labels[0], actor: "writer" },
+    { label: labels[1], actor: "writer" },
+    { label: labels[1], actor: null },
+  ];
+  const permissions = { writer: "write" };
+  assert.throws(() => assertLabelsAuthorized(labels, events, permissions), /no attributable actor/);
+  const rejected = runCli({ tags: "v4.3.1\n", labels, events, perms: permissions });
+  assert.equal(rejected.status, 1);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /no attributable actor/);
+  events.push({ label: labels[1], actor: "writer" });
+  assert.doesNotThrow(() => assertLabelsAuthorized(labels, events, permissions));
+  const accepted = runCli({ tags: "v4.3.1\n", labels, events, perms: permissions });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout, "release_as=5.0.0-rc.1\n");
+});

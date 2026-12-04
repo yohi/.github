@@ -436,14 +436,14 @@ jobs:
           git tag --list 'v[0-9]*' > "$out_dir/tags.txt"
           gh api "repos/${GITHUB_REPOSITORY}/issues/${pr_number}" --jq '[.labels[].name]' > "$out_dir/labels.json"
           gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${pr_number}/events" \
-            --jq '[.[] | select(.event == "labeled" and .actor != null) | {label: .label.name, actor: .actor.login}]' |
+            --jq '[.[] | select(.event == "labeled") | {label: .label.name, actor: .actor.login}]' |
             jq -s 'add // []' > "$out_dir/events.json"
 
           permissions='{}'
           while IFS= read -r actor; do
             permission="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${actor}/permission" --jq '.permission' 2>/dev/null || echo none)"
             permissions="$(jq -c --arg actor "$actor" --arg permission "$permission" '. + {($actor): $permission}' <<<"$permissions")"
-          done < <(jq -r '[.[].actor] | unique | .[]' "$out_dir/events.json")
+          done < <(jq -r '[.[].actor | select(type == "string" and length > 0)] | unique | .[]' "$out_dir/events.json")
           printf '%s\n' "$permissions" > "$out_dir/permissions.json"
           COMMON_RELEASE_EOF
       - name: Validate manifest, tag history and selected release labels

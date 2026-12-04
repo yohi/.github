@@ -38,4 +38,4 @@ jobs:
       - name: Test release policy
         run: node --test tests/common-release/*.test.mjs
       - name: Validate embedded policy matches canonical source
-        run: python3 tests/common-release/test_embedded_policy.py
+        run: python3 -m unittest discover -s tests/common-release -p 'test_*.py'
