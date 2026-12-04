@@ -89,7 +89,8 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          test -n "$BB_TOKEN" && test -n "$BB_USER"
+          test -n "$BB_TOKEN"
+          test -n "$BB_USER"
           [[ "$BB_WORKSPACE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]
           [[ "$BB_REPO" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
           [[ "$BB_BRANCH" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]]

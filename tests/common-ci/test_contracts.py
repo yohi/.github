@@ -42,6 +42,31 @@ class Contracts(unittest.TestCase):
         self.assertNotIn("terraform apply", terraform)
         self.assertNotIn("terraform plan", terraform)
 
+    def test_bitbucket_credentials_fail_closed_before_git(self):
+        source = self.read("common-deploy-bitbucket")
+        snippet = source.split("      - name: Publish staged files with a non-force atomic branch and tag push\n", 1)[1].split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in snippet.splitlines())
+        first_git = 'git check-ref-format --branch "$BB_BRANCH"'
+        prefix, separator, _ = script.partition(first_git)
+        self.assertEqual(separator, first_git)
+        # Execute the actual workflow prefix through its first Git call, mocked locally.
+        script = "git() { echo GIT_REACHED; }\n" + prefix + first_git + "\n"
+        for token, user in (("dummy-token", "dummy-user"), ("dummy-token", ""),
+                            ("", "dummy-user"), ("", "")):
+            with self.subTest(token_present=bool(token), user_present=bool(user)):
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", script],
+                    env={"BB_TOKEN": token, "BB_USER": user, "BB_WORKSPACE": "example",
+                         "BB_REPO": "example", "BB_BRANCH": "main"},
+                    capture_output=True, text=True, timeout=5,
+                )
+                if token and user:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "GIT_REACHED\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+
     def test_payload_guard_rejects_mismatch_symlink_and_git(self):
         import tempfile
         import os
