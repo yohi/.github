@@ -3,6 +3,10 @@ name: Common release
 on:
   push:
     branches: [master]
+  # Label-driven mode only: uncomment the following and set label_driven: true.
+  # pull_request_target:
+  #   branches: [master]
+  #   types: [labeled, unlabeled]
 permissions:
   contents: read
 jobs:

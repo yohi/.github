@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { test } from "bun:test";
+import { test } from "node:test";
 import {
   assertNoTagCollision,
   assertPackageManifestMatch,
@@ -87,7 +87,7 @@ test("resolveReleaseChannel rejects tag mismatch and invalid versions", () => {
 });
 
 function runGuard(args) {
-  return spawnSync(process.execPath, ["scripts/release-version-guard.mjs", ...args], { encoding: "utf8" });
+  return spawnSync(process.execPath, ["scripts/common-release/release-version-guard.mjs", ...args], { encoding: "utf8" });
 }
 
 test("CLI exits nonzero and reports both versions for a downgrade", () => {

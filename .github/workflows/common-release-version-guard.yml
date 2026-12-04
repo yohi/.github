@@ -33,7 +33,7 @@ jobs:
           import { readFileSync } from "node:fs";
           import { pathToFileURL } from "node:url";
           import { resolve } from "node:path";
-          
+
           // SemVer 2.0.0 without build metadata (release-please never emits it).
           const NUMERIC = "0|[1-9][0-9]*";
           const PRERELEASE_ID = `(?:${NUMERIC}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`;
@@ -41,13 +41,13 @@ jobs:
             `^(${NUMERIC})\\.(${NUMERIC})\\.(${NUMERIC})(?:-(${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*))?$`,
           );
           const NUMERIC_ID = /^(0|[1-9][0-9]*)$/;
-          
+
           export function parseSemVer(version) {
             const match = typeof version === "string" ? VERSION_PATTERN.exec(version) : null;
             if (match === null) {
               throw new RangeError(`Invalid semantic version: ${version}`);
             }
-          
+
             const core = match.slice(1, 4).map(Number);
             if (!core.every(Number.isSafeInteger)) {
               throw new RangeError(`Version component exceeds the safe integer range: ${version}`);
@@ -58,13 +58,13 @@ jobs:
             }
             return { core, pre };
           }
-          
+
           function comparePrerelease(left, right) {
             // A version without prerelease identifiers has higher precedence.
             if (left.length === 0 && right.length === 0) return 0;
             if (left.length === 0) return 1;
             if (right.length === 0) return -1;
-          
+
             const length = Math.min(left.length, right.length);
             for (let index = 0; index < length; index += 1) {
               const a = left[index];
@@ -82,7 +82,7 @@ jobs:
             if (left.length === right.length) return 0;
             return left.length < right.length ? -1 : 1;
           }
-          
+
           export function compareVersions(left, right) {
             const a = parseSemVer(left);
             const b = parseSemVer(right);
@@ -92,12 +92,12 @@ jobs:
             }
             return comparePrerelease(a.pre, b.pre);
           }
-          
+
           /** A release candidate must be strictly newer than the latest release. */
           export function isCandidateVersionAllowed(candidate, latest) {
             return compareVersions(candidate, latest) > 0;
           }
-          
+
           function versionsFromTags(tags) {
             const versions = [];
             for (const tag of tags) {
@@ -112,7 +112,7 @@ jobs:
             }
             return versions;
           }
-          
+
           /** Highest SemVer version among release tags (independent of git ref sort order). */
           export function selectLatestVersion(tags) {
             const versions = versionsFromTags(tags);
@@ -121,14 +121,14 @@ jobs:
             }
             return versions.reduce((best, version) => (compareVersions(version, best) > 0 ? version : best));
           }
-          
+
           export function assertNoTagCollision(candidate, tags) {
             parseSemVer(candidate);
             if (tags.includes(`v${candidate}`)) {
               throw new RangeError(`Release tag v${candidate} already exists`);
             }
           }
-          
+
           export function assertPackageManifestMatch(packageVersion, manifest) {
             const manifestVersion = manifest?.["."];
             if (manifestVersion !== packageVersion) {
@@ -137,7 +137,7 @@ jobs:
               );
             }
           }
-          
+
           /** Maps a version to its npm dist-tag / GitHub prerelease flag; fails closed on tag mismatch. */
           export function resolveReleaseChannel(version, tag) {
             const { pre } = parseSemVer(version);
@@ -147,18 +147,18 @@ jobs:
             const prerelease = pre.length > 0;
             return { distTag: prerelease ? "next" : "latest", prerelease };
           }
-          
+
           function readJson(path) {
             return JSON.parse(readFileSync(path, "utf8"));
           }
-          
+
           function readTags(path) {
             return readFileSync(path, "utf8")
               .split("\n")
               .map((line) => line.trim())
               .filter((line) => line.length > 0);
           }
-          
+
           function parseFlags(args, allowed) {
             const flags = {};
             for (let index = 0; index < args.length; index += 2) {
@@ -174,7 +174,7 @@ jobs:
             }
             return flags;
           }
-          
+
           function run(args) {
             const [mode, ...rest] = args;
             if (mode === "check") {
@@ -197,7 +197,7 @@ jobs:
               const { distTag, prerelease } = resolveReleaseChannel(flags["--version"], flags["--tag"]);
               return `dist_tag=${distTag}\nprerelease=${String(prerelease)}\n`;
             }
-          
+
             const flags = parseFlags(args, ["--candidate", "--latest"]);
             if (!isCandidateVersionAllowed(flags["--candidate"], flags["--latest"])) {
               throw new RangeError(
@@ -206,7 +206,7 @@ jobs:
             }
             return "";
           }
-          
+
           function main() {
             try {
               process.stdout.write(run(process.argv.slice(2)));
@@ -216,7 +216,7 @@ jobs:
               process.exitCode = 1;
             }
           }
-          
+
           if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
             main();
           }
@@ -232,17 +232,17 @@ jobs:
             parseSemVer,
             selectLatestVersion,
           } from "./release-version-guard.mjs";
-          
+
           const LABEL_PREFIX = "release: ";
           const BUMPS = ["major", "minor", "patch"];
           const CHANNELS = ["alpha", "beta", "rc", "stable"];
           const EXPLICIT = /^version=((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/;
-          
+
           /** Parses `release: ...` labels. Returns null when none are present; throws on any conflict. */
           export function parseReleaseLabels(labels) {
             const release = labels.filter((name) => typeof name === "string" && name.startsWith("release:"));
             if (release.length === 0) return null;
-          
+
             const bumps = [];
             const channels = [];
             const explicit = [];
@@ -263,22 +263,22 @@ jobs:
             if (channels.length === 0) throw new RangeError("A channel label (alpha/beta/rc/stable) is required");
             return { bump: bumps[0] ?? null, channel: channels[0], explicitVersion: explicit[0] ?? null };
           }
-          
+
           function coreOf(version) {
             return parseSemVer(version).core;
           }
-          
+
           function coreString(core) {
             return core.join(".");
           }
-          
+
           function bumpCore(core, bump) {
             const [major, minor, patch] = core;
             if (bump === "major") return [major + 1, 0, 0];
             if (bump === "minor") return [major, minor + 1, 0];
             return [major, minor, patch + 1];
           }
-          
+
           /** Next `<core>-<channel>.N` where N follows the highest published tag of that series. */
           function nextPrerelease(core, channel, versions) {
             const prefix = `${coreString(core)}-${channel}.`;
@@ -290,7 +290,7 @@ jobs:
             }
             return `${prefix}${highest + 1}`;
           }
-          
+
           function releaseVersions(tags) {
             return tags
               .filter((tag) => tag.startsWith("v"))
@@ -304,7 +304,7 @@ jobs:
                 }
               });
           }
-          
+
           /**
            * Resolves the next release version from published tags and a label selection.
            * Pure and idempotent: unpublished candidates never influence the result.
@@ -315,7 +315,7 @@ jobs:
             const stables = versions.filter((version) => parseSemVer(version).pre.length === 0);
             const latestStable = stables.length === 0 ? null : stables.reduce((a, b) => (compareVersions(b, a) > 0 ? b : a));
             const { bump, channel, explicitVersion } = selection;
-          
+
             let core;
             if (explicitVersion !== null) {
               core = coreOf(explicitVersion);
@@ -343,7 +343,7 @@ jobs:
               }
               core = coreOf(`${[...activeCores][0]}`);
             }
-          
+
             const candidate = channel === "stable" ? coreString(core) : nextPrerelease(core, channel, versions);
             assertNoTagCollision(candidate, tags);
             if (!isCandidateVersionAllowed(candidate, latest)) {
@@ -351,7 +351,7 @@ jobs:
             }
             return candidate;
           }
-          
+
           /**
            * Every release label must have been applied by an actor with write access.
            * `events`: [{label, actor}] in chronological order; `permissions`: {login: permission}.
@@ -369,11 +369,11 @@ jobs:
               }
             }
           }
-          
+
           function readJson(path) {
             return JSON.parse(readFileSync(path, "utf8"));
           }
-          
+
           function parseFlags(args, required, optional) {
             const flags = {};
             for (let index = 0; index < args.length; index += 2) {
@@ -387,7 +387,7 @@ jobs:
             for (const name of required) if (!(name in flags)) throw new TypeError(`Missing required argument: ${name}`);
             return flags;
           }
-          
+
           /** Prints `release_as=<version>` or an empty value when no release label is selected. */
           function run(args) {
             const [mode, ...rest] = args;
@@ -406,7 +406,7 @@ jobs:
             const tags = readFileSync(flags["--tags-file"], "utf8").split("\n").map((l) => l.trim()).filter(Boolean);
             return `release_as=${resolveTargetVersion(tags, selection)}\n`;
           }
-          
+
           function main() {
             try {
               process.stdout.write(run(process.argv.slice(2)));
@@ -416,7 +416,7 @@ jobs:
               process.exitCode = 1;
             }
           }
-          
+
           if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
             main();
           }
@@ -427,18 +427,18 @@ jobs:
           # Usage: release-pr-context.sh <pr-number> <output-dir>
           # Requires: GH_TOKEN, GITHUB_REPOSITORY, gh, jq, git (full tag history).
           set -euo pipefail
-          
+
           pr_number="$1"
           out_dir="$2"
           [[ "$pr_number" =~ ^[0-9]+$ ]] || { echo "Invalid PR number" >&2; exit 1; }
           mkdir -p "$out_dir"
-          
+
           git tag --list 'v[0-9]*' > "$out_dir/tags.txt"
           gh api "repos/${GITHUB_REPOSITORY}/issues/${pr_number}" --jq '[.labels[].name]' > "$out_dir/labels.json"
           gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${pr_number}/events" \
             --jq '[.[] | select(.event == "labeled" and .actor != null) | {label: .label.name, actor: .actor.login}]' |
             jq -s 'add // []' > "$out_dir/events.json"
-          
+
           permissions='{}'
           while IFS= read -r actor; do
             permission="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${actor}/permission" --jq '.permission' 2>/dev/null || echo none)"

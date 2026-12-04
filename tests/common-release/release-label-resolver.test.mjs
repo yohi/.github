@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { test } from "bun:test";
+import { test } from "node:test";
 import {
   assertLabelsAuthorized,
   parseReleaseLabels,
@@ -105,7 +105,7 @@ function runCli(files) {
     writeFileSync(path, typeof data === "string" ? data : JSON.stringify(data));
     return path;
   };
-  const args = ["scripts/release-label-resolver.mjs", "resolve", "--tags-file", write("tags", files.tags), "--labels-file", write("labels", files.labels)];
+  const args = ["scripts/common-release/release-label-resolver.mjs", "resolve", "--tags-file", write("tags", files.tags), "--labels-file", write("labels", files.labels)];
   if (files.events) args.push("--events-file", write("events", files.events), "--permissions-file", write("perms", files.perms));
   return spawnSync(process.execPath, args, { encoding: "utf8" });
 }
