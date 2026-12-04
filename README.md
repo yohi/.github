@@ -28,3 +28,11 @@
 - 言語別 CI、Docker、隔離テスト、分割テスト: `common-ci-*`
 - Cloudflare / Pages / Bitbucket / HTTPS health: `common-deploy-*`
 - [利用契約・制約](./docs/common-ci-cd.md) / [呼び出しテンプレート](./templates/)
+
+## 共通CI/CD 導入・移行スキル
+
+- [shared-ci-cd Agent Skill](./skills/shared-ci-cd/SKILL.md)
+- [CLI利用手順](./skills/shared-ci-cd/references/usage.md) / [移行ポリシー](./skills/shared-ci-cd/references/migration-policy.md)
+- [スキル非対応エージェント向けプロンプト](./skills/shared-ci-cd/references/fallback-prompt.md)
+
+31本の共通Workflowの契約を承認済みCommitから抽出し、対象リポジトリの調査、候補提示、承認用差分生成、限定適用、検証を行う。自動適用はread-onlyのstandalone callerのみ。Release/Deploy/Secrets連携は個別判断とし、既存CIの無条件削除や外部書込みは行わない。

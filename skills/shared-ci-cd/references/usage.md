@@ -1,0 +1,46 @@
+# CLI usage
+
+Requirements: Python >=3.11, Git, uv (recommended). PyYAML 6.0.3 is pinned in the PEP 723 script metadata. An existing Python environment with that dependency may run python scripts/cli.py instead. actionlint is optional for verify; missing means NOT_AVAILABLE, not PASS.
+
+The skill is portable as a directory; use a separate trusted local checkout of yohi/.github as --source. Verify its SHA against the official merged GitHub branch independently before use. The CLI checks the local origin spelling and exact Git commit but cannot establish remote authenticity. It never fetches, commits, pushes, changes settings, reads secrets, or runs target project commands. Dependency installation by uv and user-directed cloning are separate operations.
+
+From an authorized feature branch, with an absolute path to the CLI:
+
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py inspect --repo /work/justice
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py catalog --source /trusted/.github --source-ref APPROVED_SHA
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py recommend --repo /work/justice --source /trusted/.github --source-ref APPROVED_SHA
+
+Replace APPROVED_SHA with the actual 40 lowercase hex SHA. Inspect/recommend/status use committed HEAD, report dirty state, and do not execute target code. Status includes already-referenced central workflows and their actual refs. Candidate evidence is filename-based, not proof of suitability.
+
+Example spec (adapt to verified project commands; save outside target):
+
+    {
+      "path": ".github/workflows/shared-ci.yml",
+      "mode": "add",
+      "name": "Shared CI",
+      "events": ["push", "pull_request"],
+      "branches": ["master"],
+      "jobs": [
+        {"id": "baseline", "workflow": "common-baseline"},
+        {"id": "unit", "workflow": "common-ci-bun",
+         "inputs": {"bun_version": "1.3.14", "commands": "bun run test"}}
+      ]
+    }
+
+One caller per plan. Each job has id, workflow, optional name and inputs. Only literal typed inputs; no Actions expressions or secrets. Supported events are push, pull_request, workflow_dispatch. Exact branch names required for push/PR. Only read-only standalone jobs; read catalog for actual supported inputs. Artifact name/path, when allowed, are paired; path must be one explicit workspace-relative path, not a glob. Commands are passed to the common workflow for later CI execution; CLI does not execute them. Never use untrusted strings as commands.
+
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py plan --repo /work/justice --source /trusted/.github --source-ref APPROVED_SHA --spec /tmp/spec.json --output /tmp/plan.json
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py diff --plan /tmp/plan.json
+
+Review exact plan/diff and obtain Owner approval for its digest before applying:
+
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py apply --plan /tmp/plan.json --approve APPROVED_PLAN_DIGEST
+    uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py verify --plan /tmp/plan.json
+
+Plan output uses exclusive creation, outside the target. Do not upload the plan: a replacement diff may contain confidential existing workflow data. apply regenerates the plan from the same target HEAD/branch/root, source SHA and spec, requires clean status, rejects symlinks/hardlinks and ignored-file collisions, checks the patch with git apply, and writes one workflow only. verify compares exact bytes, change scope and whitespace; actionlint is run if installed. It never commits or pushes. A digest does not authenticate a Human Owner or substitute for explicit approval. Git patch checks are not atomic compare-and-swap against noncooperating editors; use an isolated worktree and no concurrent writes. Do not run target git repositories with untrusted local Git config/filters or executables.
+
+Replacement: set mode to replace, specify the existing committed file and preserve exact workflow name, trigger structure, job IDs and explicit job names. Complex workflow/job settings, secrets and write permissions are rejected. Review every removed step and required-check context manually; CLI cannot prove semantic equivalence. Prefer additive pilot first; never delete a workflow automatically. Simple replacement is explicit, not automatic. For complex migrations use separate Owner-approved manual integration based on the actual contract.
+
+Update: use update instead of plan, with mode replace and equivalent spec for an existing generated caller; only pinned SHA may change in the parsed document. Supply the newly approved source SHA and review the diff. No automatic update PR or branch creation. status is a read-only inventory/recommendation alias.
+
+For Phase 2, 3 and 5 integrations, use the actual central workflow_call contracts and templates in yohi/.github. See migration-policy.md.
