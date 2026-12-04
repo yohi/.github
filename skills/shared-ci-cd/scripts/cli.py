@@ -39,7 +39,11 @@ def require(condition, message):
 
 
 class Loader(yaml.SafeLoader):
-    pass
+    def flatten_mapping(self, node):
+        # Reject merge keys before PyYAML recursively expands aliases.
+        require(not any(key.tag == "tag:yaml.org,2002:merge" for key, _ in node.value),
+                "YAML merge keys are unsupported: PRESERVE/manual integration")
+        super().flatten_mapping(node)
 
 
 # GitHub Actions uses YAML booleans true/false, not YAML 1.1's on/off/yes/no.

@@ -10,7 +10,7 @@ From an authorized feature/ or feat/ branch, with an absolute path to the CLI:
     uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py catalog --source /trusted/.github --source-ref APPROVED_SHA
     uv run --script /trusted/.github/skills/shared-ci-cd/scripts/cli.py recommend --repo /work/justice --source /trusted/.github --source-ref APPROVED_SHA
 
-Replace APPROVED_SHA with the actual 40 lowercase hex SHA. Inspect/recommend/status use committed HEAD, report dirty state, and do not execute target code. Status includes already-referenced central workflows and their actual refs. Candidate evidence is filename-based, not proof of suitability.
+Replace APPROVED_SHA with the actual 40 lowercase hex SHA. Inspect/recommend/status use committed HEAD, report dirty state, and do not execute target code. Status includes already-referenced central workflows and their actual refs. Candidate evidence is filename-based, not proof of suitability. YAML merge keys (`<<`, including explicit merge tags) are rejected before expansion; affected workflows require PRESERVE/manual integration. Ordinary aliases and quoted literal keys remain supported.
 
 Example spec (adapt to verified project commands; save outside target):
 

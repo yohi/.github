@@ -276,6 +276,43 @@ class Adoption(unittest.TestCase):
                 with self.subTest(field=field, path=invalid), self.assertRaises(cli.Rejected):
                     cli.validate_inputs({**base, field: invalid}, contract, self.repo, paths)
 
+    def test_yaml_merge_keys_rejected_before_expansion(self):
+        from unittest.mock import patch
+
+        sources = (
+            "job: {<<: {x: 1}}\n",
+            "base: &base {x: 1}\njob: {<<: *base}\n",
+            "base: &base {x: 1}\njob: {<<: [*base, *base]}\n",
+            "job: &loop {<<: *loop}\n",
+            'job: {!!merge "<<": {x: 1}}\n',
+            "base: &a {x: 1}\nlevel1: &b {<<: [*a, *a]}\n"
+            "level2: &c {<<: [*b, *b]}\njob: {<<: [*c, *c]}\n",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(cli.Rejected, "YAML merge keys are unsupported"):
+                    cli.parse_yaml(source)
+
+        loader = cli.Loader("<<: &base {x: 1}\n")
+        try:
+            node = loader.get_single_node()
+            with patch.object(cli.yaml.SafeLoader, "flatten_mapping",
+                              side_effect=AssertionError("Merge expansion invoked")):
+                with self.assertRaisesRegex(cli.Rejected, "YAML merge keys are unsupported"):
+                    cli.unique_mapping(loader, node)
+        finally:
+            loader.dispose()
+
+    def test_yaml_normal_aliases_and_quoted_merge_key_preserved(self):
+        doc = cli.parse_yaml(
+            'on: push\nbase: &base {x: 1}\njob: *base\n'
+            'steps: &loop [*loop]\nquoted: {"<<": literal}\n')
+        self.assertEqual(doc["on"], "push")
+        self.assertEqual(doc["base"], {"x": 1})
+        self.assertIs(doc["base"], doc["job"])
+        self.assertIs(doc["steps"], doc["steps"][0])
+        self.assertEqual(doc["quoted"], {"<<": "literal"})
+
     def test_untrusted_yaml_duplicate_and_on_key(self):
         self.assertIn("on", cli.parse_yaml("on: push\njobs: {}\n"))
         with self.assertRaises(cli.Rejected):
