@@ -1,7 +1,8 @@
 from pathlib import Path
-import re
 import subprocess
 import unittest
+
+import yaml
 
 WORKFLOWS = Path(".github/workflows")
 
@@ -14,11 +15,74 @@ class Contracts(unittest.TestCase):
         for path in WORKFLOWS.glob("common-ci-*.yml"):
             source = path.read_text()
             self.assertNotIn("secrets:", source, path)
-            self.assertNotIn("write\n", source, path)
             self.assertNotIn("pull_request_target", source, path)
-            for value in re.findall(r"^\s*uses: (\S+)", source, re.M):
-                if not value.startswith("./"):
-                    self.assertRegex(value, r"@[0-9a-f]{40}$", path)
+            self.assert_read_only_and_fixed_actions(source, path)
+
+    def assert_read_only_and_fixed_actions(self, source, path):
+        workflow = yaml.safe_load(source)
+
+        def check_permissions(scope):
+            if "permissions" not in scope:
+                return
+            permissions = scope["permissions"]
+            if permissions == "read-all":
+                return
+            self.assertIsInstance(permissions, dict, path)
+            for permission, access in permissions.items():
+                self.assertIn(access, ("read", "none"), f"{path}: {permission}")
+
+        def check_uses(scope):
+            if "uses" not in scope:
+                return
+            value = scope["uses"]
+            self.assertIsInstance(value, str, path)
+            if not value.startswith("./"):
+                self.assertRegex(value, r"@[0-9a-f]{40}\Z", path)
+
+        check_permissions(workflow)
+        for job in workflow["jobs"].values():
+            check_permissions(job)
+            check_uses(job)
+            for step in job.get("steps", []):
+                check_uses(step)
+
+    def test_uses_guard_checks_jobs_steps_and_quoted_refs(self):
+        sha = "a" * 40
+        for value in (f"actions/checkout@{sha}", f"'actions/checkout@{sha}'",
+                      f'"actions/checkout@{sha}"', "./local-action"):
+            with self.subTest(value=value):
+                self.assert_read_only_and_fixed_actions(
+                    f"jobs: {{build: {{steps: [{{uses: {value}}}]}}}}", "fixture")
+        for value in ("actions/checkout@v4", "'actions/checkout@v4'",
+                      '"actions/checkout@v4"', "actions/checkout@" + "a" * 39):
+            with self.subTest(value=value), self.assertRaises(AssertionError):
+                self.assert_read_only_and_fixed_actions(
+                    f"jobs:\n  build:\n    steps:\n      - uses: {value} # comment\n", "fixture")
+        for value in (f"owner/repo/.github/workflows/ci.yml@{sha}",
+                      "./.github/workflows/ci.yml"):
+            self.assert_read_only_and_fixed_actions(
+                f"jobs:\n  call:\n    uses: {value}\n", "fixture")
+        with self.assertRaises(AssertionError):
+            self.assert_read_only_and_fixed_actions(
+                "jobs:\n  call:\n    uses: 'owner/repo/.github/workflows/ci.yml@main'\n", "fixture")
+
+    def test_permissions_guard_checks_workflow_and_jobs(self):
+        for value in ("read-all", "'read-all'", "{}", '{contents: "read", actions: none}',
+                      "\n      contents: read"):
+            with self.subTest(value=value):
+                self.assert_read_only_and_fixed_actions(
+                    f"permissions: {value}\njobs:\n  build: {{}}\n", "fixture")
+                self.assert_read_only_and_fixed_actions(
+                    f"jobs:\n  build:\n    permissions: {value}\n", "fixture")
+        for value in ("write-all", "'write-all'", '{contents: "write"}',
+                      "{issues: write}", "\n      packages: write # comment"):
+            with self.subTest(value=value):
+                with self.assertRaises(AssertionError):
+                    self.assert_read_only_and_fixed_actions(
+                        f"permissions: {value}\njobs:\n  build: {{}}\n", "fixture")
+                with self.assertRaises(AssertionError):
+                    self.assert_read_only_and_fixed_actions(
+                        f"permissions: read-all\njobs:\n  build:\n    permissions: {value}\n", "fixture")
 
     def test_isolation_and_deployment_guards(self):
         for name in ("common-ci-docker", "common-ci-offline"):

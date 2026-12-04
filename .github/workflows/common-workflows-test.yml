@@ -42,4 +42,7 @@ jobs:
       - name: Validate embedded policy matches canonical source
         run: python3 -m unittest discover -s tests/common-release -p 'test_*.py'
       - name: Validate Phase 4 and 5 contracts
-        run: python3 -m unittest discover -s tests/common-ci -p 'test_*.py'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/common-ci-test-venv"
+          "$RUNNER_TEMP/common-ci-test-venv/bin/python" -m pip install PyYAML==6.0.3
+          "$RUNNER_TEMP/common-ci-test-venv/bin/python" -m unittest discover -s tests/common-ci -p 'test_*.py'
