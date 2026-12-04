@@ -1,0 +1,72 @@
+name: Common Shell CI
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      commands:
+        type: string
+        required: true
+      install_zsh:
+        type: boolean
+        default: false
+      artifact_name:
+        type: string
+        default: ""
+      artifact_path:
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  check:
+    if: >-
+      ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate working directory
+        shell: bash
+        env:
+          DIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DIR" && "$DIR" != /* ]]
+          resolved=$(realpath -e -- "$GITHUB_WORKSPACE/$DIR")
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
+          test -d "$resolved"
+      - name: Install Zsh when requested
+        if: ${{ inputs.install_zsh }}
+        run: sudo apt-get update -qq && sudo apt-get install -y zsh
+      - name: Run caller-owned checks
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          COMMANDS: ${{ inputs.commands }}
+        run: |
+          test -n "$COMMANDS"
+          bash --noprofile --norc -euo pipefail -c "$COMMANDS"
+      - name: Validate artifact options
+        shell: bash
+        env:
+          NAME: ${{ inputs.artifact_name }}
+          PATHS: ${{ inputs.artifact_path }}
+        run: |
+          if [[ -n "$NAME" || -n "$PATHS" ]]; then
+            [[ -n "$NAME" && -n "$PATHS" ]]
+          fi
+      - name: Upload requested evidence
+        if: ${{ !cancelled() && inputs.artifact_name != '' && inputs.artifact_path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ inputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: 7

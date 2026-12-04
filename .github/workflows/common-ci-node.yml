@@ -1,0 +1,88 @@
+name: Common Node npm CI
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      commands:
+        type: string
+        required: true
+      node_version:
+        type: string
+        default: "22"
+      install_scripts:
+        type: boolean
+        default: false
+      artifact_name:
+        type: string
+        default: ""
+      artifact_path:
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  check:
+    if: >-
+      ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate working directory
+        shell: bash
+        env:
+          DIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DIR" && "$DIR" != /* ]]
+          resolved=$(realpath -e -- "$GITHUB_WORKSPACE/$DIR")
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
+          test -d "$resolved"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ inputs.node_version }}
+          package-manager-cache: false
+      - name: Install locked npm dependencies
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          INSTALL_SCRIPTS: ${{ inputs.install_scripts }}
+        run: |
+          test -f package-lock.json || test -f npm-shrinkwrap.json
+          if [[ "$INSTALL_SCRIPTS" == true ]]; then
+            npm ci --no-audit --no-fund
+          else
+            npm ci --ignore-scripts --no-audit --no-fund
+          fi
+      - name: Run caller-owned checks
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          COMMANDS: ${{ inputs.commands }}
+        run: |
+          test -n "$COMMANDS"
+          bash --noprofile --norc -euo pipefail -c "$COMMANDS"
+      - name: Validate artifact options
+        shell: bash
+        env:
+          NAME: ${{ inputs.artifact_name }}
+          PATHS: ${{ inputs.artifact_path }}
+        run: |
+          if [[ -n "$NAME" || -n "$PATHS" ]]; then
+            [[ -n "$NAME" && -n "$PATHS" ]]
+          fi
+      - name: Upload requested evidence
+        if: ${{ !cancelled() && inputs.artifact_name != '' && inputs.artifact_path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ inputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: 7

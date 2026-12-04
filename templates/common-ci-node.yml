@@ -1,0 +1,12 @@
+# Replace REF with approved commit SHA; customize commands.
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: yohi/.github/.github/workflows/common-ci-node.yml@REF
+    with:
+      commands: npm run lint && npm run typecheck && npm test && npm run build

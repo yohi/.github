@@ -22,3 +22,9 @@
 - [共通 CI/CD 利用契約](./docs/common-ci-cd.md)
 - [呼び出しテンプレート](./templates/)
 - `common-*` reusable workflows: baseline / security / coverage / release / package publish / release assets.
+
+## 共通 CI/CD (Phase 4–5)
+
+- 言語別 CI、Docker、隔離テスト、分割テスト: `common-ci-*`
+- Cloudflare / Pages / Bitbucket / HTTPS health: `common-deploy-*`
+- [利用契約・制約](./docs/common-ci-cd.md) / [呼び出しテンプレート](./templates/)

@@ -1,0 +1,90 @@
+name: Common Cloudflare Workers deployment
+on:
+  workflow_call:
+    inputs:
+      artifact_name:
+        type: string
+        default: "deployment-payload"
+      account_id:
+        type: string
+        required: true
+      worker_name:
+        type: string
+        required: true
+      config_file:
+        type: string
+        default: "wrangler.jsonc"
+      wrangler_version:
+        type: string
+        default: "4.161.0"
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: >-
+      ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    environment: production
+    concurrency:
+      group: common-cloudflare-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/common-deploy-artifact
+      - name: Validate same-run deployment payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/common-deploy-artifact"
+          test -f "$root/source-sha.txt"
+          test ! -L "$root/source-sha.txt"
+          [[ "$(cat "$root/source-sha.txt")" == "$GITHUB_SHA" ]]
+          test -d "$root/payload"
+          test ! -L "$root/payload"
+          test -n "$(find "$root/payload" -type f -print -quit)"
+          [[ -z "$(find "$root/payload" ! -type f ! -type d -print -quit)" ]]
+          [[ -z "$(find "$root/payload" -iname .git -o -iname .gitmodules)" ]]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install fixed Wrangler version without deployment credentials
+        shell: bash
+        env:
+          VERSION: ${{ inputs.wrangler_version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install --prefix "$RUNNER_TEMP/common-wrangler" --no-save --no-audit --no-fund "wrangler@$VERSION"
+      - name: Require current default branch revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')
+          [[ "$actual" == "$GITHUB_SHA" ]] || { echo "::error::Superseded revision; refusing deployment"; exit 1; }
+      - name: Deploy approved Worker
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
+          WORKER: ${{ inputs.worker_name }}
+          CONFIG: ${{ inputs.config_file }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-fA-F]{32}$ ]]
+          [[ "$WORKER" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+          [[ "$CONFIG" =~ ^[a-zA-Z0-9_./-]+$ && "$CONFIG" != /* && "$CONFIG" != -* && "$CONFIG" != *..* ]]
+          cd "$RUNNER_TEMP/common-deploy-artifact/payload"
+          test -f "$CONFIG"
+          "$RUNNER_TEMP/common-wrangler/node_modules/.bin/wrangler" deploy --config "$CONFIG" --name "$WORKER"

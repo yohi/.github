@@ -1,0 +1,35 @@
+name: Common CI reusable smoke
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/common-ci-*.yml'
+      - 'tests/common-ci/**'
+  push:
+    branches: [master, 'feature/common-ci-cd-phase-4-5']
+    paths:
+      - '.github/workflows/common-ci-*.yml'
+      - 'tests/common-ci/**'
+permissions:
+  contents: read
+jobs:
+  node:
+    uses: ./.github/workflows/common-ci-node.yml
+    with:
+      working_directory: tests/common-ci/fixture
+      commands: npm test
+  python:
+    uses: ./.github/workflows/common-ci-python.yml
+    with:
+      working_directory: tests/common-ci/fixture
+      commands: python -m unittest test_fixture
+  shell:
+    uses: ./.github/workflows/common-ci-shell.yml
+    with:
+      working_directory: tests/common-ci/fixture
+      commands: bash -n check.sh && bash check.sh
+  shards:
+    uses: ./.github/workflows/common-ci-test-shards.yml
+    with:
+      working_directory: tests/common-ci/fixture
+      shards: 2
+      commands: test "$SHARD_TOTAL" = 2 && test "$SHARD_INDEX" -ge 1 && test "$SHARD_INDEX" -le 2 && npm test

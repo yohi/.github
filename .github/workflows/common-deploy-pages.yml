@@ -1,0 +1,43 @@
+name: Common GitHub Pages deployment
+on:
+  workflow_call:
+    inputs:
+      artifact_name:
+        type: string
+        default: "github-pages"
+    outputs:
+      page_url:
+        value: ${{ jobs.deploy.outputs.page_url }}
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: >-
+      ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment: github-pages
+    concurrency:
+      group: common-pages-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Require current default branch revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')
+          [[ "$actual" == "$GITHUB_SHA" ]] || { echo "::error::Superseded revision; refusing deployment"; exit 1; }
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        with:
+          artifact_name: ${{ inputs.artifact_name }}

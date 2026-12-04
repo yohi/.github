@@ -1,0 +1,98 @@
+name: Common sharded npm tests
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      commands:
+        type: string
+        required: true
+      node_version:
+        type: string
+        default: "22"
+      install_scripts:
+        type: boolean
+        default: false
+      shards:
+        type: number
+        default: 4
+permissions:
+  contents: read
+jobs:
+  matrix:
+    if: >-
+      ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.matrix.outputs.shards }}
+    steps:
+      - id: matrix
+        shell: bash
+        env:
+          COUNT: ${{ inputs.shards }}
+        run: |
+          [[ "$COUNT" =~ ^[1-8]$ ]]
+          echo "shards=$(jq -nc --argjson n "$COUNT" '[range(1;$n+1)]')" >> "$GITHUB_OUTPUT"
+  test:
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.matrix.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate working directory
+        shell: bash
+        env:
+          DIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DIR" && "$DIR" != /* ]]
+          resolved=$(realpath -e -- "$GITHUB_WORKSPACE/$DIR")
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
+          test -d "$resolved"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ inputs.node_version }}
+          package-manager-cache: false
+      - name: Install locked npm dependencies
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          INSTALL_SCRIPTS: ${{ inputs.install_scripts }}
+        run: |
+          test -f package-lock.json || test -f npm-shrinkwrap.json
+          if [[ "$INSTALL_SCRIPTS" == true ]]; then
+            npm ci --no-audit --no-fund
+          else
+            npm ci --ignore-scripts --no-audit --no-fund
+          fi
+      - name: Run caller-owned shard
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          COMMANDS: ${{ inputs.commands }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ inputs.shards }}
+        run: |
+          test -n "$COMMANDS"
+          bash --noprofile --norc -euo pipefail -c "$COMMANDS"
+  gate:
+    needs: [matrix, test]
+    if: >-
+      ${{ always() && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every shard to succeed
+        env:
+          MATRIX_RESULT: ${{ needs.matrix.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: test "$MATRIX_RESULT" = success && test "$TEST_RESULT" = success

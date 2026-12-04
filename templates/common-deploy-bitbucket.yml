@@ -1,0 +1,26 @@
+# Example only. Build/test exact current published release and stage approved files.
+name: Bitbucket distribution
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'Replace with verified release build and deployment-payload upload'
+          exit 1
+  distribute:
+    needs: build
+    uses: yohi/.github/.github/workflows/common-deploy-bitbucket.yml@REF
+    with:
+      workspace: ${{ vars.BITBUCKET_WORKSPACE_NAME }}
+      repository: ${{ vars.BITBUCKET_PLUGIN_REPOSITORY_NAME }}
+      tag: ${{ inputs.tag }}
+    secrets:
+      BITBUCKET_TOKEN: ${{ secrets.BITBUCKET_API_TOKEN }}
