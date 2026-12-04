@@ -347,6 +347,8 @@ def safe_path(repo, path):
 def relative(value, *, dot=False):
     require(isinstance(value, str) and value and not value.startswith(("/", "-", "~")) and
             "\\" not in value and not any(ord(c) < 32 for c in value), "Unsafe relative path")
+    require(value == value.strip() and not value.startswith("\ufeff") and not value.endswith("\ufeff"),
+            "Leading or trailing whitespace is not allowed")
     require((dot and value == ".") or all(part not in ("", ".", "..") for part in value.split("/")), "Unsafe relative path")
     require(not any(part == ".git" or part.startswith(".env") for part in value.split("/")), "Sensitive path rejected")
     return value
@@ -383,7 +385,8 @@ def validate_inputs(values, contract, repo, paths):
     require(bool(artifact_name) == bool(artifact_path), "Artifact name and path must be supplied together")
     if artifact_path:
         relative(artifact_path)
-        require(not re.search(r"[*?\[\]{}]", artifact_path), "Use one explicit artifact path, not a glob")
+        require(not artifact_path.startswith("!") and not re.search(r"[*?\[\]{}]", artifact_path),
+                "Use one explicit artifact path, not a glob")
     if "image" in values:
         require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}", values["image"]), "Offline image must be digest-pinned")
     if "shards" in values:
@@ -436,7 +439,51 @@ def render(spec, cat, repo, paths):
     return {"name": name, "on": triggers, "permissions": {"contents": "read"}, "jobs": jobs}
 
 
+# Tokenize expressions only; quoted literals (including escaped quotes) are not contexts.
+EXPRESSION_TOKEN = re.compile(r"""'(?:''|[^'])*'|"(?:\\.|[^"\\])*"|\}\}|[A-Za-z_][A-Za-z0-9_-]*|\S""")
+
+
+def reject_secret_expressions(value, *, implicit=False):
+    position = 0 if implicit else value.find("${{")
+    while position >= 0:
+        previous = None
+        for match in EXPRESSION_TOKEN.finditer(value, position if implicit else position + 3):
+            token = match.group()
+            if not implicit and token == "}}":
+                position = value.find("${{", match.end())
+                break
+            require(token.casefold() != "secrets" or previous == ".",
+                    "Existing secret context: PRESERVE/manual integration")
+            previous = token
+        else:
+            require(implicit, "Ambiguous workflow expression: PRESERVE/manual integration")
+            return
+
+
+def reject_secret_references(doc):
+    # Traverse parsed YAML iteratively, including aliases, with a bounded work budget.
+    stack = [(doc, False)]
+    seen = set()
+    visited = 0
+    while stack:
+        value, implicit = stack.pop()
+        visited += 1
+        require(visited <= 10000, "Complex YAML structure: PRESERVE/manual integration")
+        key = (id(value), implicit)
+        if key in seen:
+            continue
+        seen.add(key)
+        if isinstance(value, str):
+            reject_secret_expressions(value, implicit=implicit)
+        elif isinstance(value, dict):
+            for field, item in value.items():
+                stack.extend(((field, False), (item, field == "if")))
+        elif isinstance(value, list):
+            stack.extend((item, False) for item in value)
+
+
 def replace_guard(old, new):
+    reject_secret_references(old)
     require(set(old) <= {"name", "on", "permissions", "jobs"}, "Complex workflow-level settings: PRESERVE/manual integration")
     require(old.get("name") == new["name"] and old.get("on") == new["on"], "Replacement must preserve workflow name and exact triggers")
     require(set(old.get("jobs", {})) == set(new["jobs"]), "Replacement must preserve job IDs")

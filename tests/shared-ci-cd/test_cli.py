@@ -171,6 +171,111 @@ class Adoption(unittest.TestCase):
         self.assertEqual(cli.apply_plan(updated, updated["approval_digest"])["approved_bytes"], "PASS")
         self.assertIn("@" + ref, (self.repo / self.spec["path"]).read_text())
 
+    def test_secret_bearing_replacement_plans_rejected(self):
+        self.spec["mode"] = "replace"
+        self.spec["jobs"] = [{"id": "test", "workflow": "common-ci-node",
+                              "inputs": {"commands": "npm test"}}]
+        cases = {
+            "step-env": {"steps": [{"run": "true", "env": {"TOKEN": "${{ secrets.TOKEN }}"}}]},
+            "step-with": {"steps": [{"uses": "example/action@v1", "with": {"token": "${{ secrets['TOKEN'] }}"}}]},
+            "step-run": {"steps": [{"run": 'echo ${{ secrets["TOKEN"] }}'}]},
+            "step-if": {"steps": [{"run": "true", "if": "${{ SeCrEtS . TOKEN != '' }}"}]},
+            "implicit-if": {"steps": [{"run": "true", "if": "secrets['TOKEN'] != ''"}]},
+            "job-with": {"uses": "./.github/workflows/other.yml",
+                         "with": {"token": "${{   secrets [ 'TOKEN' ] }}"}},
+            "multiline": {"steps": [{"run": "echo ${{\n secrets.TOKEN\n }}"}]},
+            "compound": {"steps": [{"run": "echo ${{ github.ref == 'x' && secrets.TOKEN || 'fallback' }}"}]},
+            "multiple-expressions": {"steps": [{"run": "echo ${{ github.ref }} ${{ secrets.TOKEN }}"}]},
+            "quoted-delimiter": {"steps": [{"run": "echo ${{ format('}}', secrets.TOKEN) }}"}]},
+            "whole-context": {"steps": [{"run": "echo ${{ toJSON(secrets) }}"}]},
+            "inherit": {"uses": "./.github/workflows/other.yml", "secrets": "inherit"},
+            "explicit-secrets": {"uses": "./.github/workflows/other.yml",
+                                 "secrets": {"TOKEN": "${{ secrets.TOKEN }}"}},
+        }
+        for label, job in cases.items():
+            with self.subTest(case=label):
+                old = {"name": "Shared CI", "on": {event: {"branches": ["master"]}
+                                                  for event in ("push", "pull_request")},
+                       "permissions": {"contents": "read"}, "jobs": {"test": job}}
+                file = self.commit_file(self.spec["path"], cli.yaml.safe_dump(old))
+                before, head = file.read_bytes(), git(self.repo, "rev-parse", "HEAD")
+                pattern = "Complex job settings" if label == "inherit" else "Existing secret context"
+                with self.assertRaisesRegex(cli.Rejected, pattern):
+                    self.plan()
+                self.assertEqual(file.read_bytes(), before)
+                self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_secret_guard_allows_normal_text_and_quoted_literals(self):
+        self.spec["mode"] = "replace"
+        self.spec["jobs"] = [{"id": "test", "workflow": "common-ci-node",
+                              "inputs": {"commands": "npm test"}}]
+        self.commit_file(self.spec["path"],
+                         "name: Shared CI\non:\n  push:\n    branches: [master]\n  pull_request:\n    branches: [master]\n"
+                         "permissions: {contents: read}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+                         "      - run: echo secrets # ${{ secrets.TOKEN }}\n"
+                         "      - if: \"${{ contains('secrets.TOKEN', 'secrets') }}\"\n"
+                         "        run: echo safe\n"
+                         "      - run: echo ${{ github.event.secrets }}\n")
+        plan = self.plan()
+        self.assertEqual(cli.apply_plan(plan, plan["approval_digest"])["change_scope"], "PASS")
+
+    def test_secret_guard_handles_recursive_alias_and_work_budget(self):
+        doc = cli.parse_yaml("steps:\n  - with:\n      recursive: &loop [*loop, '${{ secrets.TOKEN }}']\n")
+        with self.assertRaisesRegex(cli.Rejected, "Existing secret context"):
+            cli.reject_secret_references(doc)
+        cli.reject_secret_references(cli.parse_yaml("steps: &loop [*loop]\n"))
+        with self.assertRaisesRegex(cli.Rejected, "Complex YAML structure"):
+            cli.reject_secret_references(["ordinary"] * 10001)
+
+    def test_artifact_relative_path_validation(self):
+        contract = self.catalog["common-ci-node"]
+        paths = cli.tracked(self.repo, git(self.repo, "rev-parse", "HEAD"))
+        for path in ("dist/report.xml", "build/output", "dist/report final.xml"):
+            with self.subTest(path=path):
+                inputs = {"commands": "npm test", "artifact_name": "fixture", "artifact_path": path}
+                self.assertEqual(cli.validate_inputs(inputs, contract, self.repo, paths), inputs)
+        for path in (" /outside/report.xml", " ../outside/report.xml", " ~/report.xml",
+                     " -invalid", "dist/report.xml ", "   ", "\u2003dist/report.xml",
+                     "dist/report.xml\u00a0", "\ufeff/outside/report.xml", "dist/report.xml\ufeff",
+                     "/outside/report.xml", "../outside/report.xml", "dist/*.xml",
+                     "dist/../report.xml", "dist\\report.xml", "dist/\nreport.xml",
+                     ".git/config", ".env.local", "!dist/report.xml"):
+            with self.subTest(path=path), self.assertRaises(cli.Rejected):
+                cli.validate_inputs({"commands": "npm test", "artifact_name": "fixture",
+                                     "artifact_path": path}, contract, self.repo, paths)
+        for inputs in ({"artifact_name": "fixture"}, {"artifact_path": "dist/report.xml"}):
+            with self.subTest(inputs=inputs), self.assertRaises(cli.Rejected):
+                cli.validate_inputs({"commands": "npm test", **inputs}, contract, self.repo, paths)
+        self.spec["jobs"] = [{"id": "test", "workflow": "common-ci-node",
+                              "inputs": {"commands": "npm test", "artifact_name": "fixture",
+                                         "artifact_path": " /outside/report.xml"}}]
+        head = git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaises(cli.Rejected):
+            self.plan()
+        self.assertFalse((self.repo / self.spec["path"]).exists())
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+
+    def test_other_relative_path_inputs_preserve_contract(self):
+        self.commit_file("work dir/fixture.txt", "fixture\n")
+        paths = cli.tracked(self.repo, git(self.repo, "rev-parse", "HEAD"))
+        cases = (
+            ("common-ci-node", "working_directory", "work dir", {"commands": "npm test"}),
+            ("common-ci-python", "requirements_file", "req files/requirements.txt", {"commands": "python -m unittest"}),
+            ("common-ci-docker", "dockerfile", "docker files/Dockerfile", {}),
+            ("common-ci-docker", "compose_file", "compose files/compose.yml", {}),
+        )
+        for workflow, field, valid_path, base in cases:
+            contract = self.catalog[workflow]
+            with self.subTest(field=field):
+                inputs = {**base, field: valid_path}
+                self.assertEqual(cli.validate_inputs(inputs, contract, self.repo, paths), inputs)
+            for invalid in (" /outside", " ../outside", valid_path + " ", "\u2003" + valid_path,
+                            "/outside", "../outside", ".git/config", ".env.local", "a\\b", "a\nb"):
+                with self.subTest(field=field, path=invalid), self.assertRaises(cli.Rejected):
+                    cli.validate_inputs({**base, field: invalid}, contract, self.repo, paths)
+
     def test_untrusted_yaml_duplicate_and_on_key(self):
         self.assertIn("on", cli.parse_yaml("on: push\njobs: {}\n"))
         with self.assertRaises(cli.Rejected):
