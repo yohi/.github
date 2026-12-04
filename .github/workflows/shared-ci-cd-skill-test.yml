@@ -1,0 +1,40 @@
+name: Shared CI/CD adoption skill self-test
+on:
+  push:
+    branches: [master, 'feature/shared-ci-cd-adoption-skill']
+    paths:
+      - 'skills/shared-ci-cd/**'
+      - 'tests/shared-ci-cd/**'
+      - '.github/workflows/common-*.yml'
+      - '.github/workflows/shared-ci-cd-skill-test.yml'
+  pull_request:
+    paths:
+      - 'skills/shared-ci-cd/**'
+      - 'tests/shared-ci-cd/**'
+      - '.github/workflows/common-*.yml'
+      - '.github/workflows/shared-ci-cd-skill-test.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install pinned parser and run isolated adoption tests
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s tests/shared-ci-cd -v
+      - name: Check workflow syntax
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.5'
+          cache: false
+      - run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/shared-ci-cd-skill-test.yml

@@ -1,0 +1,310 @@
+{
+  "schema_version": 1,
+  "workflows": {
+    "common-baseline": {
+      "phase": 1,
+      "mode": "auto",
+      "signals": [],
+      "note": "Baseline aggregate; avoid duplicating its four component jobs."
+    },
+    "common-actionlint": {
+      "phase": 1,
+      "mode": "component",
+      "signals": [
+        [
+          "*.yml",
+          "*.yaml"
+        ]
+      ],
+      "note": "Baseline component; select separately only when justified."
+    },
+    "common-git-diff": {
+      "phase": 1,
+      "mode": "component",
+      "signals": [],
+      "note": "Baseline component."
+    },
+    "common-gitleaks": {
+      "phase": 1,
+      "mode": "component",
+      "signals": [],
+      "note": "Baseline component; full history scan."
+    },
+    "common-zizmor": {
+      "phase": 1,
+      "mode": "component",
+      "signals": [
+        [
+          "*.yml",
+          "*.yaml"
+        ]
+      ],
+      "note": "Baseline component; offline workflow scan."
+    },
+    "common-semgrep": {
+      "phase": 2,
+      "mode": "manual",
+      "signals": [],
+      "note": "Requires caller security-events permission even with SARIF disabled; external rules."
+    },
+    "common-trivy": {
+      "phase": 2,
+      "mode": "manual",
+      "signals": [],
+      "note": "Requires caller security-events permission; vulnerability DB access."
+    },
+    "common-snyk": {
+      "phase": 2,
+      "mode": "manual",
+      "signals": [
+        [
+          "package.json"
+        ]
+      ],
+      "note": "Default-branch only; explicit SNYK_TOKEN and service approval."
+    },
+    "common-codeql": {
+      "phase": 2,
+      "mode": "manual",
+      "signals": [],
+      "note": "Language/build mode, Code Scanning entitlement and permissions."
+    },
+    "common-codecov": {
+      "phase": 2,
+      "mode": "manual",
+      "signals": [],
+      "note": "Same-run coverage artifact, default-branch push, explicit CODECOV_TOKEN."
+    },
+    "common-sonarcloud": {
+      "phase": 2,
+      "mode": "manual",
+      "signals": [
+        [
+          "sonar-project.properties"
+        ]
+      ],
+      "note": "Same-run coverage artifact, project properties and explicit SONAR_TOKEN."
+    },
+    "common-release-please": {
+      "phase": 3,
+      "mode": "manual",
+      "signals": [
+        [
+          ".release-please-config.json"
+        ],
+        [
+          ".release-please-manifest.json"
+        ]
+      ],
+      "note": "Release write permissions, manifest, label mode and caller release chain."
+    },
+    "common-release-version-guard": {
+      "phase": 3,
+      "mode": "manual",
+      "signals": [
+        [
+          "package.json"
+        ],
+        [
+          ".release-please-manifest.json"
+        ]
+      ],
+      "note": "Release PR trigger, label mode and existing tags; coordinate merge checks."
+    },
+    "common-publish-npm": {
+      "phase": 3,
+      "mode": "manual",
+      "signals": [
+        [
+          "package.json"
+        ]
+      ],
+      "note": "Verified release/build artifact, packages write, release_created condition."
+    },
+    "common-release-assets": {
+      "phase": 3,
+      "mode": "manual",
+      "signals": [],
+      "note": "Verified release/build artifact and contents write."
+    },
+    "common-ci-node": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "package.json"
+        ],
+        [
+          "package-lock.json",
+          "npm-shrinkwrap.json"
+        ]
+      ],
+      "note": "Locked npm; caller supplies existing lint/test/build commands."
+    },
+    "common-ci-bun": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "package.json"
+        ],
+        [
+          "bun.lock",
+          "bun.lockb"
+        ]
+      ],
+      "note": "Frozen Bun; caller supplies commands and runtime version."
+    },
+    "common-ci-python": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "*.py",
+          "pyproject.toml"
+        ]
+      ],
+      "note": "Standard library or hash-locked requirements; caller chooses test command."
+    },
+    "common-ci-python-uv": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "pyproject.toml"
+        ],
+        [
+          "uv.lock"
+        ]
+      ],
+      "note": "Locked uv; caller supplies commands."
+    },
+    "common-ci-rust": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "Cargo.toml"
+        ],
+        [
+          "Cargo.lock"
+        ]
+      ],
+      "note": "Locked Cargo; caller preserves native/feature-specific checks."
+    },
+    "common-ci-shell": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "*.sh",
+          "*.bash",
+          "*.zsh"
+        ]
+      ],
+      "note": "Caller chooses syntax/test and Zsh requirements."
+    },
+    "common-ci-deno": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "deno.json",
+          "deno.jsonc"
+        ],
+        [
+          "deno.lock"
+        ]
+      ],
+      "note": "Frozen Deno dependencies; caller commands."
+    },
+    "common-ci-terraform": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "*.tf"
+        ],
+        [
+          ".terraform.lock.hcl"
+        ]
+      ],
+      "note": "Backend-free fmt/init/validate only; preserve all project-specific offline checks."
+    },
+    "common-ci-browser": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "package.json"
+        ],
+        [
+          "package-lock.json",
+          "npm-shrinkwrap.json"
+        ]
+      ],
+      "note": "Only if project-local Playwright is present; verify browser install/test commands."
+    },
+    "common-ci-test-shards": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "package.json"
+        ],
+        [
+          "package-lock.json",
+          "npm-shrinkwrap.json"
+        ]
+      ],
+      "note": "Only if test runner supports sharding; select 1–8 and preserve aggregation."
+    },
+    "common-ci-docker": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [
+        [
+          "Dockerfile",
+          "Dockerfile.*"
+        ]
+      ],
+      "note": "Build without credentials; optional Compose/non-root smoke."
+    },
+    "common-ci-offline": {
+      "phase": 4,
+      "mode": "auto",
+      "signals": [],
+      "note": "Explicit digest-pinned image and caller commands; runtime network isolation only."
+    },
+    "common-deploy-cloudflare": {
+      "phase": 5,
+      "mode": "manual",
+      "signals": [
+        [
+          "wrangler.toml",
+          "wrangler.json",
+          "wrangler.jsonc"
+        ]
+      ],
+      "note": "Trusted build payload, production environment, explicit account/worker and token."
+    },
+    "common-deploy-pages": {
+      "phase": 5,
+      "mode": "manual",
+      "signals": [],
+      "note": "Same-run Pages artifact, environment, pages and id-token write."
+    },
+    "common-deploy-bitbucket": {
+      "phase": 5,
+      "mode": "manual",
+      "signals": [],
+      "note": "Manual default-branch current release, staged payload, token and atomic non-force push."
+    },
+    "common-deploy-health": {
+      "phase": 5,
+      "mode": "manual",
+      "signals": [],
+      "note": "Public HTTPS only; explicit endpoint and trigger approval."
+    }
+  }
+}
