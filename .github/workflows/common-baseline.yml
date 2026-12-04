@@ -1,0 +1,14 @@
+name: Common baseline
+on:
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  git-diff:
+    uses: ./.github/workflows/common-git-diff.yml
+  actionlint:
+    uses: ./.github/workflows/common-actionlint.yml
+  zizmor:
+    uses: ./.github/workflows/common-zizmor.yml
+  gitleaks:
+    uses: ./.github/workflows/common-gitleaks.yml

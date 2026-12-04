@@ -1,0 +1,29 @@
+name: Common zizmor
+on:
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  zizmor:
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Offline workflow security analysis
+        shell: bash
+        run: |
+          if ! compgen -G '.github/workflows/*.yml' >/dev/null && ! compgen -G '.github/workflows/*.yaml' >/dev/null; then
+            echo 'No workflow files' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python -m pip install 'zizmor==1.16.3'
+          zizmor --offline --min-severity medium .github/workflows

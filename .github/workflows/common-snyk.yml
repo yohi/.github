@@ -1,0 +1,55 @@
+name: Common Snyk Node
+on:
+  workflow_call:
+    inputs:
+      upload_sarif:
+        type: boolean
+        default: false
+      package_file:
+        type: string
+        default: "package.json"
+    secrets:
+      SNYK_TOKEN:
+        required: true
+permissions:
+  contents: read
+jobs:
+  snyk:
+    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Require Snyk credential and package manifest
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SNYK_TOKEN }}
+          PACKAGE_FILE: ${{ inputs.package_file }}
+        run: |
+          test -n "$TOKEN"
+          [[ "$PACKAGE_FILE" =~ ^[a-zA-Z0-9_./-]+$ && "$PACKAGE_FILE" != /* && "$PACKAGE_FILE" != *..* ]]
+          test -f "$PACKAGE_FILE"
+      - uses: snyk/actions/node@9adf32b1121593767fc3c057af55b55db032dc04
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          args: --file=${{ inputs.package_file }} --sarif-file-output=snyk.sarif
+      - name: Upload scan evidence
+        if: ${{ !cancelled() && hashFiles('snyk.sarif') != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: common-snyk
+          path: snyk.sarif
+          retention-days: 7
+      - name: Upload SARIF (when enabled)
+        if: ${{ !cancelled() && inputs.upload_sarif && hashFiles('snyk.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6
+        with:
+          sarif_file: snyk.sarif
+          category: common-snyk

@@ -1,0 +1,30 @@
+name: Common actionlint
+on:
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  actionlint:
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.5'
+          cache: false
+      - name: Validate workflow syntax
+        shell: bash
+        run: |
+          if ! compgen -G '.github/workflows/*.yml' >/dev/null && ! compgen -G '.github/workflows/*.yaml' >/dev/null; then
+            echo 'No workflow files' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$(go env GOPATH)/bin/actionlint" -color

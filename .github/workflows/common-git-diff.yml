@@ -1,0 +1,36 @@
+name: Common Git diff check
+on:
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  diff:
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check introduced whitespace errors
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == pull_request || "$EVENT" == push ]]; then
+            [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] && [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+              BASE=$(git hash-object -t tree /dev/null)
+            elif [[ "$EVENT" == pull_request ]]; then
+              BASE=$(git merge-base "$BASE" "$HEAD")
+            fi
+            git diff --check "$BASE" "$HEAD" --
+          else
+            git show --format= --check HEAD
+          fi

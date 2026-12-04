@@ -1,0 +1,19 @@
+# Optional; replace REF with approved full commit SHA. Enable SARIF only when supported.
+name: Common security
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+jobs:
+  semgrep:
+    uses: yohi/.github/.github/workflows/common-semgrep.yml@REF
+  trivy:
+    uses: yohi/.github/.github/workflows/common-trivy.yml@REF
+  codeql:
+    uses: yohi/.github/.github/workflows/common-codeql.yml@REF
+    with:
+      language: javascript-typescript
+      build_mode: none

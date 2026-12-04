@@ -1,0 +1,33 @@
+name: Common CodeQL
+on:
+  workflow_call:
+    inputs:
+      language:
+        type: string
+        default: "javascript-typescript"
+      build_mode:
+        type: string
+        default: "none"
+permissions:
+  contents: read
+jobs:
+  analyze:
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: github/codeql-action/init@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6
+        with:
+          languages: ${{ inputs.language }}
+          build-mode: ${{ inputs.build_mode }}
+      - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6
+        with:
+          category: /language:${{ inputs.language }}
