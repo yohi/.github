@@ -76,7 +76,7 @@ Rules:
 - An omitted or null description is normalized to an empty description.
 - Invalid configuration fails before any repository is modified.
 
-The initial configuration intentionally contains an empty label list. Merging the controller therefore does not change existing labels. Add the actual shared label taxonomy in a separate change after the GitHub App is configured and validate it with a dry run first.
+The canonical file is already populated. Consult [the actual label definition](../.github/labels.yml) for the current taxonomy; it is the single source of truth. Do not assume controller setup is a no-op. Validate proposed taxonomy changes with an explicitly authorized dry run before reconciliation. Label descriptions are metadata, not proof that a review trigger is configured in each target repository.
 
 ## Reconciliation behavior
 
