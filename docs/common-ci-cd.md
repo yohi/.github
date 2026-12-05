@@ -1,70 +1,101 @@
-# 共通 CI/CD — Phase 1–3
+# Shared CI/CD workflow guide
 
-対象は reusable workflow の提供のみ。既存 OCR / ラベル同期は不変。他のリポジトリへの配備、公開、本番デプロイは実施しない。
+[日本語](common-ci-cd.ja.md) · [Adoption guide](shared-ci-cd-adoption.md) · [Templates](../templates/README.md)
 
-## Phase 1
-common-baseline は git-diff、actionlint、zizmor (offline)、Gitleaks (full history, redacted) を並列実行。初回導入時の既存履歴 Finding は個別判断。Dependabot は templates/dependabot.yml をコピーし、言語別設定は各 repo が維持する。REF は承認済み 40 桁 SHA に置換する。呼出側で push / pull_request 等を設定する。pull_request_target では呼ばない。
+This guide describes the 31 `common-*` reusable workflows (Phases 1–5). The [workflow definitions](../.github/workflows/) are authoritative for events, permissions, inputs, outputs and runtime behavior. The [adoption skill](../skills/shared-ci-cd/SKILL.md) can extract these contracts for an approved commit. See [CLI usage](../skills/shared-ci-cd/references/usage.md) for the catalog command. The two common self-test/smoke workflows, OCR integration and label controller are not reusable catalog entries.
 
-## Phase 2
-| Workflow | 入力 / 契約 | ベース |
-|---|---|---|
-| common-semgrep | 公開 p/default rules; upload_sarif=false が既定 | justice |
-| common-trivy | fs、HIGH/CRITICAL、脆弱性・misconfig、upload_sarif=false | sibyl |
-| common-snyk | Node package_file、SNYK_TOKEN、default-branch push 限定 | justice |
-| common-codeql | language、build_mode (none/autobuild を対象言語に応じて選択) | sibyl |
-| common-codecov | 同一 run の coverage-report artifact、report_file、CODECOV_TOKEN、default-branch push 限定 | justice |
-| common-sonarcloud | 同一 run の coverage-report artifact、report_file、SONAR_TOKEN、default-branch push 限定 | justice |
+## Adoption contract
 
-Coverage は呼出側が生成し upload-artifact する。両 uploader は needs で生成 job の成功に依存させる。SonarCloud は repo の sonar-project.properties に .common-coverage/<report_file> を対象言語の coverage path として設定する。Secrets は個別に渡す。Fork PR への secret 供与なし。SARIF は明示 opt-in、caller の security-events: write が必要。CodeQL は対応言語と契約を確認すること。Semgrep/Snyk/Sonar/Codecov は外部通信があるため private repo は Owner の許可を要する。Trivy DB・Semgrep rule registry・pip の推移依存・Snyk Docker tag 等は動的であり、完全なバイト再現性は未保証。スキャン結果を無条件で PASS 扱いにしない。
+Replace every `REF` in a template with a verified, Owner-approved full 40-character commit SHA from the merged central repository. Configure events, branch filters, permissions, required checks, service eligibility, variables and secrets in the caller; none are automatically inherited. Prefer the adoption skill for a read-only pilot; only Phase 1 and Phase 4 (17 workflows) are eligible for automated caller generation. The other 14 require manual integration. Existing CI semantics and required check contexts must be preserved or explicitly migrated.
 
-## Phase 3
-common-release-please は default branch push のみ。root manifest 型 Release Please を対象とする。label_driven は opt-in で、同じブランチの release PR を対象に justice のラベル resolver / version guard を使用する。label_driven=true の場合のみ、caller が pull_request_target の labeled/unlabeled を明示的に設定すれば、同一 repo の release PR に対する write 権限のある sender のラベル操作に反応する。PR head のコードは checkout/実行しない。初回リリースで比較対象タグがない場合は version guard が停止するため、既存タグのあるプロジェクトを対象とし、新規 bootstrap は個別判断。ラベルを使う場合 guard 側も label_driven=true にする。Release PR の guard 成功を merge 条件にするのは呼出側 Owner の責務。source scripts は justice e600b2522596918c9eded117050b40060302a715 から移植し workflow に埋め込み、caller の未信頼コードを実行しない。
+## Phase 1 — Baseline
 
-common-publish-npm と common-release-assets は同一 workflow run 内で release job と trusted build/test job の成功を needs で要求すること。tag は release-please の tag_name、release_created == 'true' を呼出側で条件にする。artifact_name と asset_file は caller が渡す。GitHub Packages は owner scope、root package/manifest/tag 一致、同一 tag commit、GitHub registry、ignore-scripts を検証する。dist tag は stable=latest, prerelease=next。公開済み asset を上書きしない。GITHUB_TOKEN による release 作成が別 workflow を自動起動することを前提にしない。package build は caller 固有のため実装しない。release 生成、package publish、asset upload は個別 opt-in。
+| Workflow | Purpose |
+| --- | --- |
+| common-baseline | Aggregate the following four parallel checks |
+| common-git-diff | Check whitespace in the relevant Git diff |
+| common-actionlint | Lint GitHub Actions workflow syntax |
+| common-zizmor | Offline workflow security analysis |
+| common-gitleaks | Full-history redacted secret scan |
 
-## 配備例
- templates/ を参照。各 caller で permissions を明示する。common baseline は contents: read。セキュリティ用の write 権限を要する workflow は fork PR の権限制限に従う。GitHub App、Secrets、rulesets、契約、利用料金は別途設定が必要。
+Use the aggregate or individual components, not both for the same checks. Caller permissions are `contents: read`. Do not use this group with `pull_request_target`. Existing history findings on first adoption require individual judgment. Dependabot is a separate [configuration template](../templates/dependabot.yml); merge the GitHub Actions ecosystem entry into the target's existing configuration rather than replacing language-specific entries.
 
-## 検証
-common-workflows-test は actionlint と移植した release policy tests、埋め込み一致確認を実行する。実サービスへの upload / release / publish の live test は対象外。新規 zizmor / Gitleaks、固定ツール版は導入時に動作確認する。既存リポジトリへの適用前に実際の呼出 CI を検証する。
+## Phase 2 — Security and coverage
 
+| Workflow | Contract | Origin |
+| --- | --- | --- |
+| common-semgrep | Public p/default rules; upload_sarif=false by default | justice |
+| common-trivy | Filesystem scan, HIGH/CRITICAL vulnerability/misconfiguration, upload_sarif=false | sibyl |
+| common-snyk | Node package_file; SNYK_TOKEN; default-branch push only | justice |
+| common-codeql | Choose language and build_mode according to supported language | sibyl |
+| common-codecov | Same-run coverage-report artifact; report_file; CODECOV_TOKEN; default-branch push | justice |
+| common-sonarcloud | Same-run coverage-report artifact; report_file; SONAR_TOKEN; default-branch push | justice |
 
-## Phase 4 — 言語別 CI / Docker / Offline
+Coverage generation and upload belong to the caller. Both uploaders must depend on the successful coverage job via needs. Set the appropriate coverage path in sonar-project.properties to .common-coverage/<report_file>. Pass named secrets individually, not via secrets: inherit; never supply secrets to fork PRs.
 
-すべて caller の checkout を対象とする Linux hosted runner、contents: read、Secrets なし、pull_request_target 非対応。caller の commands は実行するコードそのものであり、外部の入力・コメント・PR title 等から組み立てない。working_directory は workspace 内。artifact_name / artifact_path (workspace 相対) は両方指定する場合のみ保存。機密・環境ファイルを含めない。runner の実環境や全推移依存の完全固定は保証しない。OS matrix、固有 E2E、追加 SDK、特殊ネイティブビルドは caller 側。
+Semgrep and Trivy require caller security-events: write even when upload_sarif is false; enabling upload is a separate opt-in. CodeQL additionally requires actions: read and suitable Code Scanning entitlement. Verify fork-PR permission restrictions and language/build compatibility. External services and rule/DB downloads (including Semgrep, Snyk, SonarCloud, Codecov and Trivy) require appropriate data policy and Owner approval for private repositories. Tool versions may be fixed but dynamic rule registries, DBs, transitive pip dependencies and container tags are not byte-reproducible. Do not treat scan failure as a pass.
 
-| Workflow | 機能 | ベース |
-|---|---|---|
-| common-ci-node | npm ci、install scripts は opt-in、caller commands | herdr-opencode-child-panes |
-| common-ci-bun | frozen Bun lock、install scripts は opt-in | sibyl |
-| common-ci-python | Python 標準ライブラリ / 任意の hash-locked requirements | agent-compass |
-| common-ci-python-uv | uv sync --locked、commands では uv run --locked を推奨 | aws-cost-name-tagger |
-| common-ci-rust | cargo fetch --locked、caller cargo test/clippy --locked | justice |
-| common-ci-shell | Bash、任意 Zsh、caller の syntax/test | Pi |
-| common-ci-deno | deno install --frozen、caller task | octg |
-| common-ci-terraform | fmt/init -backend=false/validate、lockfile 必須 | shared-mfa-terraform |
-| common-ci-browser | npm locked install + project-local Playwright Chromium | markview |
-| common-ci-test-shards | npm、1–8 shard、SHARD_INDEX/SHARD_TOTAL、aggregate gate | nexus |
-| common-ci-docker | Compose config 任意、build、任意の非root隔離 smoke | chatgpt-mcp-tunnel |
-| common-ci-offline | digest 固定 image、network none、read-only、非root 1000 | aws-cost-name-tagger / mcp-bridge-workers |
+## Phase 3 — Release and publication
 
-Terraform provider download と Docker pull/build はネットワーク接続する。offline はコンテナ実行時のネットワーク隔離であり runner 全体の air-gap ではない。任意コマンドは /bin/sh 対応が必要、読み取り専用 workspace への書き込み不可、出力は /tmp。Docker/Compose は認証情報や socket を渡さない。Docker image に VOLUME がある場合は匿名 volume が writable になり得るため、厳密な完全 read-only 保証には caller による image 検査が必要。AWS API、Terraform plan/apply、公開・push は Phase 4 に含めない。
+| Workflow | Contract |
+| --- | --- |
+| common-release-please | Root manifest Release Please; outputs release_created and tag_name; optional label-driven release PR |
+| common-release-version-guard | Same-repository Release Please PR guard; existing tag required; label mode must match |
+| common-publish-npm | Verified release/tag and build artifact; owner-scoped GitHub Packages publication |
+| common-release-assets | Verified release/tag and build artifact; upload without overwrite |
 
-## Phase 5 — Deployment / Distribution
+The normal Release Please release job runs only on default-branch push. With label_driven=true, the separate label-PR job can run on default-branch push or on caller pull_request_target labeled/unlabeled events for same-repository release-please-- PRs and release labels, subject to sender write authorization. It does not check out or execute PR-head code. Keep label mode consistent in the guard. Initial bootstrap without a comparison tag requires individual handling. The caller Owner must configure required release checks. Embedded policy originates from justice e600b2522596918c9eded117050b40060302a715.
 
-すべて opt-in。caller の default branch push または workflow_dispatch のみ (Bitbucket は workflow_dispatch のみ)。必ず同一 run の caller-owned build/test job の成功に needs で依存させる。deployment job は最新 default branch SHA を API で確認、古い run を失敗として停止。環境 protection は caller repository の Owner が設定する。GitHub と外部サービス間の atomic CAS はないため確認後の HEAD 変更は残余リスク。
+Publication and release assets must depend on both a successful release job and trusted build/test job in the same run. Pass tag_name and gate on release_created == 'true'. Supply artifact_name and asset_file. GitHub Packages validates owner scope, root package/manifest/tag agreement, tag commit and registry, and publishes with ignore-scripts. Stable versions use latest and prereleases use next. Existing assets are not overwritten. Do not assume a release created with GITHUB_TOKEN automatically triggers another workflow. Builds remain caller-specific. Release, publish and upload are individually opt-in.
 
-| Workflow | 契約 | ベース |
-|---|---|---|
-| common-deploy-cloudflare | production environment、同一 run の artifact、明示 account/worker、Wrangler exact version | markview / vpn-orbit |
-| common-deploy-pages | github-pages environment、公式 Pages artifact、page_url output | agent-compass |
-| common-deploy-bitbucket | bitbucket-distribution environment、現行 SHA の published tag、非 force atomic branch/tag push | nexus / akane |
-| common-deploy-health | public HTTPS の status / 任意 SHA256、redirect なし、credential なし | agent-compass |
+## Phase 4 — Language CI, Docker and offline execution
 
-Cloudflare / Bitbucket は artifact_name (default deployment-payload) の直下に source-sha.txt (GITHUB_SHA + newline) と payload/ (承認済み配備ファイルのみ) が必要。caller が actions/upload-artifact で同一 run にアップロードし、hidden files が必要なら staging 内容を精査の上 include-hidden-files を有効にする。SHA marker は caller との契約であり独立した署名ではない。payload は symlink、特殊ファイル、.git、.gitmodules を拒否。Secret、個人情報、ビルドキャッシュを artifact に含めない。Cloudflare は prebuilt Worker / assets と信頼済み Wrangler config、既存の Worker 名を明示。外部 API token は対象 account/Worker に必要な最小権限、config による build hook / bindings 変更は caller が承認する。vpn-orbit 固有の KV / secrets-file / identity approval は移植しない。
+All jobs target the caller checkout on Linux hosted runners with contents: read, no passed secrets, and no pull_request_target. Commands are executable code: use only reviewed project commands, never assemble them from external input, comments or PR titles. Keep working_directory inside the workspace. For workflows supporting artifacts, supply artifact_name and artifact_path together; paths are workspace-relative. Stage only intended files, never credentials or environment files. CLI path validation is not runtime containment; generated symlinks can escape an intended artifact directory. Preserve OS matrices, native build details, extra SDKs and project-specific E2E in the caller.
 
-Pages は caller が actions/upload-pages-artifact で github-pages artifact を作成する。pages: write、id-token: write が caller に必要。Bitbucket は既存 remote history を保ち、新規 commit/tag を atomic push (server が非対応なら失敗) する。既存 tag は拒否し、自動上書き・force push・市場 catalog 更新は行わない。過去 release の再配布は対象外。health は public HTTPS のみ、secret や private endpoint を指定しない。preview endpoint の確認にも使用可能だが preview provisioning、D1 migrations、production traffic 切替/復元、Deno Deploy、AWS deploy は個別 workflow に残す。
+| Workflow | Function | Origin |
+| --- | --- | --- |
+| common-ci-node | npm ci; install scripts opt-in; caller commands | herdr-opencode-child-panes |
+| common-ci-bun | Frozen Bun lock; install scripts opt-in | sibyl |
+| common-ci-python | Standard Python; optional hash-locked requirements | agent-compass |
+| common-ci-python-uv | uv sync --locked; prefer uv run --locked | aws-cost-name-tagger |
+| common-ci-rust | cargo fetch --locked; caller cargo test/clippy --locked | justice |
+| common-ci-shell | Bash; optional Zsh; caller syntax/tests | Pi |
+| common-ci-deno | deno install --frozen; caller tasks | octg |
+| common-ci-terraform | fmt/init -backend=false/validate; lockfile required | shared-mfa-terraform |
+| common-ci-browser | Locked npm + project-local Playwright Chromium | markview |
+| common-ci-test-shards | npm; 1–8 shards; SHARD_INDEX/SHARD_TOTAL; aggregate gate | nexus |
+| common-ci-docker | Optional Compose config; build; optional isolated non-root smoke | chatgpt-mcp-tunnel |
+| common-ci-offline | Digest-pinned image; network none; read-only; UID 1000 | aws-cost-name-tagger / mcp-bridge-workers |
 
-## Phase 4–5 検証
+Terraform provider download and Docker pull/build use network access. Offline means container runtime network isolation, not runner-wide air gap. The isolated command must work with /bin/sh; workspace writes are unavailable and /tmp is writable. Docker/Compose do not pass credentials or the host socket into smoke containers. Image VOLUME declarations can create writable anonymous volumes; inspect the image before relying on strict read-only guarantees. Runner and transitive dependency reproducibility are not guaranteed. Terraform plan/apply, AWS API operations and publication are outside Phase 4.
 
-common-workflows-test で actionlint と contract tests、common-ci-smoke で実際の local reusable invocation (npm / Python / Shell / 2 shards) を実行する。その他の言語 CI、Docker pull/build、外部デプロイ、Bitbucket atomic push、Pages/Cloudflare API の実動作は caller pilot まで未検証。実サービス操作は今回承認範囲外。
+## Phase 5 — Deployment and distribution
+
+| Workflow | Allowed caller event / contract |
+| --- | --- |
+| common-deploy-cloudflare | Default-branch push or workflow_dispatch; production environment; same-run artifact; explicit account/worker; exact Wrangler version |
+| common-deploy-pages | Default-branch push or workflow_dispatch; github-pages environment; official Pages artifact; page_url output |
+| common-deploy-bitbucket | Default-branch workflow_dispatch only; bitbucket-distribution environment; current published tag; non-force atomic branch/tag push |
+| common-deploy-health | Default-branch push, workflow_dispatch or schedule; public HTTPS status and optional response SHA-256; no redirects or credentials |
+
+The three deployment/distribution jobs require caller-owned build/test success in the same run via needs and a current default-branch SHA. Stale revisions fail. Environment protection is configured by the caller Owner; it is not automatically enabled. The revision check is not atomic with an external service operation. Health is a read-only probe, not a deployment job; it does not require a payload or freshness API check. A scheduled health check can stand alone; a post-deployment check should depend on the successful deployment.
+
+Cloudflare and Bitbucket require an artifact (default deployment-payload) containing source-sha.txt (GITHUB_SHA plus newline) and payload/ with only approved files. Upload in the same run; explicitly inspect hidden files before enabling include-hidden-files. The SHA marker is a caller contract, not an independent signature. Payload validation rejects symlinks, special files, .git and .gitmodules. Do not include secrets, personal data or build caches. Cloudflare requires a trusted prebuilt Worker/assets and Wrangler config, an explicit existing Worker name and least-privilege account/Worker token. Build hooks and binding changes require approval; vpn-orbit-specific KV/secrets-file/identity approval is not included.
+
+Pages requires an actions/upload-pages-artifact artifact (default github-pages) and caller pages: write plus id-token: write. Bitbucket requires a current published tag and nonempty token/user, preserves remote history and pushes new commit/tag atomically (fails if unsupported); existing tags are rejected. No force push, overwrite, old-release redistribution or marketplace catalog update. Health must use a public HTTPS endpoint without secrets or private URLs. Preview provisioning, D1 migrations, traffic switching/restoration, Deno Deploy and AWS deploy remain project-specific.
+
+## Development and validation
+
+Run from the central repository checkout, with approved local development dependencies. Existing validation paths:
+
+| Suite | Local command / scope |
+| --- | --- |
+| Common workflow syntax | actionlint .github/workflows/common-*.yml |
+| Release policy | node --test tests/common-release/*.test.mjs |
+| Embedded policy and release context | python3 -m unittest discover -s tests/common-release -p 'test_*.py' (requires bash, git, jq) |
+| Phase 4–5 contracts | uv run --with PyYAML==6.0.3 python -m unittest discover -s tests/common-ci -p 'test_*.py' |
+| Adoption skill | uv run --with PyYAML==6.0.3 python -m unittest discover -s tests/shared-ci-cd -v (committed central checkout with expected origin) |
+| Label controller | [Local tests](repository-label-sync.md#local-tests) |
+| Change hygiene | git diff --check; inspect staged changes separately |
+
+The [common self-test](../.github/workflows/common-workflows-test.yml) runs syntax, release and contract tests. The [CI smoke](../.github/workflows/common-ci-smoke.yml) invokes npm, Python, Shell and two test shards. The [skill self-test](../.github/workflows/shared-ci-cd-skill-test.yml) tests isolated Git fixtures and its workflow syntax. These are not comprehensive consumer runtime verification. Other language/container workflows, external uploads, real release/publish/deploy and Bitbucket server atomic support require individually approved validation. Never trigger a live operation merely to verify an integration. See actual run results for the exact tested revision; a skipped or unrun check is not a pass.

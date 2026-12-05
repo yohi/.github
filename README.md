@@ -1,38 +1,55 @@
-# .github
+# Shared GitHub Infrastructure
 
-`yohi` 配下の全リポジトリに対する GitHub 共通設定・再利用ワークフローを管理するリポジトリ。
+[日本語](README.ja.md)
 
-## 含まれるワークフロー
+Central GitHub configuration, reusable CI/CD workflows, and adoption tooling for repositories owned by `yohi`.
 
-| ワークフロー | 説明 |
-|---|---|
-| [`ocr-review.yml`](./.github/workflows/ocr-review.yml) | OpenCodeReview を実行する **Reusable Workflow** (workflow_call) |
-| [`caller-example.yml`](./.github/workflows/caller-example.yml) | dotfiles などの各リポジトリに配置する呼び出し側サンプル |
-| [`sync-labels.yml`](./.github/workflows/sync-labels.yml) | GitHub App を使い、共通ラベル定義を `yohi/*` の対象リポジトリへ同期 |
+## Get started
 
-## ドキュメント
+| I want to… | Start here |
+| --- | --- |
+| Add or migrate CI/CD with an AI agent | [Shared CI/CD adoption guide](docs/shared-ci-cd-adoption.md) |
+| Call a shared workflow directly | [Common CI/CD contracts](docs/common-ci-cd.md) and [templates](templates/README.md) |
+| Update a pinned shared workflow | [Adoption guide](docs/shared-ci-cd-adoption.md#update-and-rollback) |
+| Synchronize repository labels | [Repository label sync](docs/repository-label-sync.md) |
+| Standardize project documentation | [Documentation Architecture Standard](docs/documentation-architecture.md) |
+| Understand the existing OCR integration | [Legacy OpenCodeReview](docs/open-code-review-setup.md) |
 
-- [Documentation Architecture Standard](./docs/documentation-architecture.md) / [日本語](./docs/documentation-architecture.ja.md) — `yohi/*` における README、SPEC、AGENTS、`docs/` の責務、命名、言語、SSOT の共通標準
-- [Repository Label Sync](./docs/repository-label-sync.md) — GitHub App の権限、Secrets/Variables、同期ルール、dry-run、障害時の挙動
-- [OpenCodeReview GitHub Actions セットアップガイド](./docs/OPEN_CODE_REVIEW_SETUP.md) — 呼び出し側の Secrets 設定、Reusable Workflow の `with:` パラメータ、トラブルシューティングなど
+## How to use this repository
 
+For CI/CD adoption, start with the read-only inventory in the [adoption guide](docs/shared-ci-cd-adoption.md). Select an approved merged commit SHA and preserve existing project-specific checks. Review the generated plan and exact diff before applying. A successful first step is a candidate report with no target changes.
 
-## 共通 CI/CD (Phase 1–3)
+Shared workflows are **opt-in**: callers must reference them explicitly. Merely owning a repository under `yohi` does not install its workflows, Dependabot configuration, skills, permissions, secrets or required checks. Label synchronization is a separate central controller scoped to its GitHub App installation.
 
-- [共通 CI/CD 利用契約](./docs/common-ci-cd.md)
-- [呼び出しテンプレート](./templates/)
-- `common-*` reusable workflows: baseline / security / coverage / release / package publish / release assets.
+## Capabilities
 
-## 共通 CI/CD (Phase 4–5)
+| Area | Shared workflows | CLI caller generation |
+| --- | ---: | --- |
+| Baseline | 5 | Supported |
+| Security and coverage | 6 | Manual integration |
+| Release and publication | 4 | Manual integration |
+| Language CI, containers and isolated tests | 12 | Supported |
+| Deployment, distribution and HTTPS health | 4 | Manual integration |
+| Total | 31 | 17 eligible / 14 manual |
 
-- 言語別 CI、Docker、隔離テスト、分割テスト: `common-ci-*`
-- Cloudflare / Pages / Bitbucket / HTTPS health: `common-deploy-*`
-- [利用契約・制約](./docs/common-ci-cd.md) / [呼び出しテンプレート](./templates/)
+Eligibility is not approval or compatibility proof. The [shared-ci-cd skill](skills/shared-ci-cd/SKILL.md) and its deterministic CLI extract actual contracts from the approved source commit. See the [migration policy](skills/shared-ci-cd/references/migration-policy.md) for selection rules.
 
-## 共通CI/CD 導入・移行スキル
+## Security and operational boundaries
 
-- [shared-ci-cd Agent Skill](./skills/shared-ci-cd/SKILL.md)
-- [CLI利用手順](./skills/shared-ci-cd/references/usage.md) / [移行ポリシー](./skills/shared-ci-cd/references/migration-policy.md)
-- [スキル非対応エージェント向けプロンプト](./skills/shared-ci-cd/references/fallback-prompt.md)
+- Pin shared workflow references to an explicitly approved full commit SHA. Review the calling repository's permissions, triggers, required checks, external data policy and artifact contracts.
+- The adoption CLI generates only standalone read-only callers, one file per approved plan. It does not access secrets, deploy, merge, or change remote Git refs.
+- Release, deployment, external scans and publishing require explicit integration and service authorization. Do not use a real deployment to test a migration.
+- Legacy OCR is outside the 31-workflow catalog. New adoption is on hold pending its separate trust-boundary review; see the [legacy guide](docs/open-code-review-setup.md).
 
-31本の共通Workflowの契約を承認済みCommitから抽出し、対象リポジトリの調査、候補提示、承認用差分生成、限定適用、検証を行う。自動適用はread-onlyのstandalone callerのみ。Release/Deploy/Secrets連携は個別判断とし、既存CIの無条件削除や外部書込みは行わない。
+## Documentation
+
+- [Common CI/CD](docs/common-ci-cd.md)
+- [Adoption guide](docs/shared-ci-cd-adoption.md) · [CLI reference](skills/shared-ci-cd/references/usage.md) · [fallback prompt](skills/shared-ci-cd/references/fallback-prompt.md)
+- [Template index](templates/README.md)
+- [Documentation Architecture Standard](docs/documentation-architecture.md) · [日本語](docs/documentation-architecture.ja.md)
+- [Repository label sync](docs/repository-label-sync.md)
+- [Legacy OpenCodeReview](docs/open-code-review-setup.md) · [Historical review architecture](docs/ai-code-review-architecture.md)
+
+## Development and validation
+
+Use a feature branch. See [development and validation](docs/common-ci-cd.md#development-and-validation) for the existing self-tests and their limits. The workflow YAML, CLI implementation, catalog policy and label definition remain the authoritative machine-readable contracts. English is canonical for human-facing documentation; Japanese versions are derived translations.
