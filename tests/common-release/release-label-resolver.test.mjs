@@ -15,6 +15,7 @@ const tagsFor = (...versions) => versions.map((version) => `v${version}`);
 const resolveWith = (tags, labels) => resolveTargetVersion(tags, parseReleaseLabels(labels));
 
 const transitions = [
+  [["0.1.0-alpha.1"], ["release: version=0.1.0", "release: alpha"], "0.1.0-alpha.2"],
   [["4.3.1"], ["release: major", "release: rc"], "5.0.0-rc.1"],
   [["4.3.1"], ["release: version=6.0.0", "release: rc"], "6.0.0-rc.1"],
   [["4.3.1", "6.0.0-rc.1"], ["release: rc"], "6.0.0-rc.2"],
