@@ -1,0 +1,53 @@
+# Incomplete opt-in example for trusted same-repository PRs only.
+# Owner must approve credential use, external data transmission and service eligibility.
+# Replace REF with an approved SHA; adjust master to the caller default branch.
+# Copy/merge codecov.yml.example into the caller's Codecov config after approval.
+name: Common coverage PR example
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Produce coverage (caller-owned)
+        run: |
+          echo 'Replace with real tests producing lcov.info at the checked-out SHA'
+          exit 1
+      - name: Stage same-run coverage
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
+          test -s lcov.info
+          mkdir -p "$RUNNER_TEMP/coverage-report"
+          cp lcov.info "$RUNNER_TEMP/coverage-report/lcov.info"
+          printf '%s\n' "$EXPECTED_SHA" > "$RUNNER_TEMP/coverage-report/source-sha.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage-report
+          if-no-files-found: error
+  codecov:
+    needs: coverage
+    uses: yohi/.github/.github/workflows/common-codecov.yml@REF
+    with:
+      enable_pull_request: true
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+  sonarcloud:
+    needs: coverage
+    uses: yohi/.github/.github/workflows/common-sonarcloud.yml@REF
+    with:
+      enable_pull_request: true
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

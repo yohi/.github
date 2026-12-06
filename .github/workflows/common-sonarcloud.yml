@@ -8,6 +8,18 @@ on:
       report_file:
         type: string
         default: "lcov.info"
+      enable_pull_request:
+        description: "Opt in to trusted same-repository PRs targeting the default branch"
+        type: boolean
+        default: false
+      import_coverage:
+        description: "Require and download a coverage report (disable for static analysis only)"
+        type: boolean
+        default: true
+      wait_for_quality_gate:
+        description: "Wait for the SonarCloud Quality Gate; otherwise only submit analysis"
+        type: boolean
+        default: false
     secrets:
       SONAR_TOKEN:
         required: true
@@ -15,7 +27,8 @@ permissions:
   contents: read
 jobs:
   sonarcloud:
-    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: >-
+      ${{ (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (inputs.enable_pull_request && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.user.type == 'User' && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER' || github.event.pull_request.author_association == 'COLLABORATOR')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -25,17 +38,44 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Validate checkout identity
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
+      - name: Require a clean coverage destination
+        if: ${{ inputs.import_coverage }}
+        shell: bash
+        run: test ! -e .common-coverage && test ! -L .common-coverage
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ inputs.import_coverage }}
         with:
           name: ${{ inputs.artifact_name }}
           path: .common-coverage
       - name: Require exact coverage report
+        if: ${{ inputs.import_coverage }}
         shell: bash
         env:
           REPORT: ${{ inputs.report_file }}
+          EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           [[ "$REPORT" =~ ^[A-Za-z0-9_./-]+$ && "$REPORT" != /* && "$REPORT" != *..* ]]
+          test "$REPORT" != source-sha.txt
+          test -f ".common-coverage/$REPORT"
           test -s ".common-coverage/$REPORT"
+          test ! -L ".common-coverage/$REPORT"
+          root="$(realpath -e .common-coverage)"
+          resolved="$(realpath -e ".common-coverage/$REPORT")"
+          [[ "$resolved" == "$root/"* && "$resolved" != "$root/source-sha.txt" ]]
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            test -f .common-coverage/source-sha.txt
+            test ! -L .common-coverage/source-sha.txt
+            cmp -s .common-coverage/source-sha.txt <(printf '%s\n' "$EXPECTED_SHA")
+          fi
       - name: Require Sonar credential and project configuration
         env:
           TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -43,5 +83,7 @@ jobs:
           test -n "$TOKEN"
           test -f sonar-project.properties
       - uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f
+        with:
+          args: ${{ inputs.wait_for_quality_gate && '-Dsonar.qualitygate.wait=true' || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

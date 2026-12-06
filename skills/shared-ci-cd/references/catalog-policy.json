@@ -73,7 +73,7 @@
       "phase": 2,
       "mode": "manual",
       "signals": [],
-      "note": "Same-run coverage artifact, default-branch push, explicit CODECOV_TOKEN."
+      "note": "Coverage authority; same-run artifact, default-branch push or trusted PR opt-in, explicit CODECOV_TOKEN."
     },
     "common-sonarcloud": {
       "phase": 2,
@@ -83,7 +83,7 @@
           "sonar-project.properties"
         ]
       ],
-      "note": "Same-run coverage artifact, project properties and explicit SONAR_TOKEN."
+      "note": "Static analysis authority; optional coverage import, trusted PR opt-in, project properties and explicit SONAR_TOKEN."
     },
     "common-release-please": {
       "phase": 3,

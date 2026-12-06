@@ -1,0 +1,17 @@
+# Copy or merge into the caller's codecov.yml after Owner approval.
+# Advisory only; do not make these statuses required during initial adoption.
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 0%
+        informational: true
+    patch:
+      default:
+        target: 80%
+        threshold: 0%
+        informational: true
+comment:
+  require_head: true
+  require_base: true
