@@ -5,6 +5,8 @@ on:
     branches: [master]
   # Label-driven mode only: uncomment workflow_dispatch and set label_driven: true.
   # Run on the default branch after setting all release labels on the existing PR.
+  # Dispatch requires the supported single-root Node config, exact candidate branch,
+  # default pending label and standard body; see docs/common-ci-cd.md.
   # workflow_dispatch:
 permissions:
   contents: read

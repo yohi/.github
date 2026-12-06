@@ -8,9 +8,16 @@ import unittest
 
 WORKFLOWS = Path(".github/workflows")
 SHA = "a" * 40
-PR = {"number": 4, "state": "open", "base": {"ref": "master"},
-      "head": {"ref": "release-please--branches--master",
-               "repo": {"full_name": "example/repo"}}}
+# Shape taken from the observed consumer PR #4 (before merge: pending label),
+# including the v17.6.0 component branch despite include-component-in-tag=false.
+BRANCH = "release-please--branches--master--components--opencode-tui-compact"
+LABELS = ["release: version=0.1.0", "release: alpha"]
+BODY = ":robot: I have created a release *beep* *boop*\n---\n\n\n## [0.2.0-alpha.1](https://github.com/example/repo/compare/v0.1.0-alpha.1...v0.2.0-alpha.1) (2026-12-06)\n\n### Features\n\n* feature\n\n---\nThis PR was generated with [Release Please](https://github.com/googleapis/release-please). See [documentation](https://github.com/googleapis/release-please#release-please)."
+CONFIG = {"include-component-in-tag": False, "packages": {".": {"release-type": "node", "prerelease": True}}}
+PR = {"number": 4, "state": "open", "base": {"ref": "master", "repo": {"full_name": "example/repo"}},
+      "head": {"ref": BRANCH, "label": "example:" + BRANCH, "sha": SHA,
+               "repo": {"full_name": "example/repo"}},
+      "labels": [{"name": label} for label in ["autorelease: pending", *LABELS]], "body": BODY}
 
 
 def step_script(workflow, name):
@@ -26,7 +33,10 @@ gh() {
     "api repos/example/repo/collaborators/"*"/permission --jq .permission")
       case "$2" in */"$DENIED_ACTOR"/permission) echo read;; *) echo write;; esac ;;
     "api repos/example/repo/git/ref/heads/master --jq .object.sha") echo "$MOCK_HEAD";;
-    "api --paginate --method GET repos/example/repo/pulls "*) echo "$MOCK_PRS";;
+    "api --paginate --method GET repos/example/repo/pulls "*"base=master"*) echo "$MOCK_PRS";;
+    "api --paginate --method GET repos/example/repo/pulls "*)
+      [[ "${MOCK_ALL_PRS:-}" != API_ERROR ]] || return 1
+      printf '%s\n' "${MOCK_ALL_PRS:-$MOCK_PRS}";;
     "api repos/example/repo/issues/4 --jq "*) echo "$MOCK_LABELS";;
     "api --paginate repos/example/repo/issues/4/events --jq "*) echo "$MOCK_EVENTS";;
     "api repos/example/repo/pulls/4 --jq .head.sha") echo "$MOCK_HEAD";;
@@ -51,7 +61,10 @@ class Dispatch(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         shutil.copytree("scripts/common-release", self.root / "common-release")
-        labels = ["release: version=0.1.0", "release: alpha"]
+        labels = LABELS
+        (self.root / "package.json").write_text(json.dumps({"name": "@example/opencode-tui-compact", "version": "0.1.0-alpha.1"}))
+        (self.root / ".release-please-manifest.json").write_text(json.dumps({".": "0.1.0-alpha.1"}))
+        (self.root / ".release-please-config.json").write_text(json.dumps(CONFIG))
         self.env = dict(os.environ, RUNNER_TEMP=str(self.root),
                         GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY="example/repo",
                         GITHUB_REF="refs/heads/master", GITHUB_SHA=SHA,
@@ -107,6 +120,63 @@ class Dispatch(unittest.TestCase):
                 result = self.dispatch(**overrides)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertFalse((self.root / "npx-args").exists())
+
+    def assert_dispatch_denied(self, **overrides):
+        marker = self.root / "npx-args"
+        marker.unlink(missing_ok=True)
+        result = self.dispatch(**overrides)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(marker.exists(), "write command reached")
+
+    def test_dispatch_target_binding(self):
+        # Independently fixed expected branch from upstream BranchName and Node strategy.
+        prefix_only = dict(PR, head=dict(PR["head"], ref="release-please--branches--master--components--other"))
+        missing_pending = dict(PR, labels=[{"name": label} for label in LABELS])
+        snoozed = dict(PR, labels=[{"name": label} for label in ["autorelease: snooze", *LABELS]])
+        snapshot = dict(PR, labels=[{"name": label} for label in ["autorelease: snapshot", *LABELS]])
+        fork = dict(PR, number=5, head=dict(PR["head"], repo={"full_name": "other/repo"}))
+        other_base = dict(PR, number=5, base=dict(PR["base"], ref="other"))
+        for name, overrides in (
+            ("T02 prefix-only", {"MOCK_PRS": json.dumps([prefix_only])}),
+            ("T03 missing pending", {"MOCK_PRS": json.dumps([missing_pending])}),
+            ("T03 snapshot", {"MOCK_PRS": json.dumps([snapshot])}),
+            ("T04 changed PR identity", {"MOCK_ALL_PRS": json.dumps([dict(PR, number=5)])}),
+            ("T04 changed selection", {"MOCK_ALL_PRS": json.dumps([dict(PR, labels=[{"name": "autorelease: pending"}, {"name": "release: beta"}])])}),
+            ("T05 closed or removed", {"MOCK_ALL_PRS": "[]"}),
+            ("T06 exact branch on fork", {"MOCK_ALL_PRS": json.dumps([PR]) + "\n" + json.dumps([fork])}),
+            ("T06 same head other base", {"MOCK_ALL_PRS": json.dumps([PR, other_base])}),
+            ("T07 snoozed label", {"MOCK_PRS": json.dumps([snoozed])}),
+            ("T07 invalid body", {"MOCK_PRS": json.dumps([dict(PR, body="not a release PR")])}),
+            ("T07 overflow body", {"MOCK_PRS": json.dumps([dict(PR, body="This release is too large to preview in the pull request body. View the full release notes here: https://github.com/example/repo/blob/notes/release-notes.md")])}),
+            ("T08 inventory API failure", {"MOCK_ALL_PRS": "API_ERROR"}),
+            ("T08 invalid JSON", {"MOCK_ALL_PRS": "invalid"}),
+        ):
+            with self.subTest(name=name):
+                self.assert_dispatch_denied(**overrides)
+
+    def test_dispatch_rejects_unsupported_config(self):
+        config_file = self.root / ".release-please-config.json"
+        for config in (
+            dict(CONFIG, label="custom: pending"),
+            dict(CONFIG, plugins=["node-workspace"]),
+            dict(CONFIG, packages={".": CONFIG["packages"]["."], "other": {"release-type": "node"}}),
+            dict(CONFIG, **{"separate-pull-requests": False}),
+            dict(CONFIG, packages={".": {"release-type": "python"}}),
+            dict(CONFIG, packages={".": {"release-type": "node", "component": "other"}}),
+        ):
+            with self.subTest(config=config):
+                config_file.write_text(json.dumps(config))
+                self.assert_dispatch_denied()
+        config_file.unlink()
+        self.assert_dispatch_denied()
+        target = self.root / "other-config.json"
+        target.write_text(json.dumps(CONFIG))
+        config_file.symlink_to(target)
+        self.assert_dispatch_denied()
+        config_file.unlink()
+        config_file.write_text(json.dumps(CONFIG))
+        (self.root / "package.json").write_text(json.dumps({"name": "different-component", "version": "0.1.0-alpha.1"}))
+        self.assert_dispatch_denied()
 
     def test_guard_rejects_old_candidate_and_stale_head(self):
         for candidate, head, accepted in (

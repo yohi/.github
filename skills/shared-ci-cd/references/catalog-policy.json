@@ -96,7 +96,7 @@
           ".release-please-manifest.json"
         ]
       ],
-      "note": "Release write permissions, manifest, label mode, default-branch dispatch, bot PR CI approval and caller release chain."
+      "note": "Release write permissions, manifest, label mode, restricted single-root Node dispatch with target binding, bot PR CI approval and caller release chain."
     },
     "common-release-version-guard": {
       "phase": 3,
