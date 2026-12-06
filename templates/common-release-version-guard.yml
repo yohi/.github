@@ -1,6 +1,7 @@
 name: Common release guard
 on:
   pull_request:
+    branches: [master] # Adapt to the consumer default branch.
     types: [opened, synchronize, reopened, labeled, unlabeled]
 permissions:
   contents: read

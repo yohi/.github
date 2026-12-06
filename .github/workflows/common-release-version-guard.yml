@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   guard:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--') }}
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -451,9 +451,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LABEL_DRIVEN: ${{ inputs.label_driven }}
         run: |
           set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PR_HEAD_SHA" ]]
           policy="$RUNNER_TEMP/common-release"
           git tag --list 'v[0-9]*' > "$RUNNER_TEMP/tags.txt"
           node "$policy/release-version-guard.mjs" check --package package.json --manifest .release-please-manifest.json --tags-file "$RUNNER_TEMP/tags.txt"
@@ -464,3 +466,5 @@ jobs:
             candidate=$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')
             [[ -n "$expected" && "$expected" == "$candidate" ]]
           fi
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')
+          [[ "$actual" == "$PR_HEAD_SHA" ]] || { echo 'Stale release PR head'; exit 1; }

@@ -37,7 +37,7 @@ jobs:
   label-pr:
     needs: release
     if: >-
-      ${{ !cancelled() && inputs.label_driven && (needs.release.result == 'success' || needs.release.result == 'skipped') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'release-please--') && startsWith(github.event.label.name, 'release: '))) }}
+      ${{ !cancelled() && inputs.label_driven && (needs.release.result == 'success' || needs.release.result == 'skipped') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -50,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -481,21 +482,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          EVENT_PR: ${{ github.event.pull_request.number }}
-          EVENT_SENDER: ${{ github.event.sender.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
-            permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$EVENT_SENDER/permission" --jq '.permission')
-            case "$permission" in admin|write|maintain) ;; *) echo 'Unauthorized label event'; exit 1;; esac
+          check_dispatch_head() {
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')
+            [[ "$actual" == "$GITHUB_SHA" ]] || { echo 'Stale dispatch: start a new run on the default branch'; exit 1; }
+          }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+            for actor in "$GITHUB_ACTOR" "$TRIGGERING_ACTOR"; do
+              [[ -n "$actor" ]]
+              permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq '.permission')
+              case "$permission" in admin|write|maintain) ;; *) echo 'Unauthorized dispatch actor'; exit 1;; esac
+            done
+            check_dispatch_head
+          elif [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            echo 'Unsupported release event'; exit 1
           fi
           policy="$RUNNER_TEMP/common-release"
-          prs=$(gh pr list --base "$DEFAULT_BRANCH" --state open --limit 100 --json number,headRefName,headRepositoryOwner,isCrossRepository --jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("release-please--")))]')
+          prs=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base="$DEFAULT_BRANCH" -F per_page=100 |
+            jq -s --arg repo "$GITHUB_REPOSITORY" --arg base "$DEFAULT_BRANCH" '[.[][] | select(.state == "open" and .base.ref == $base and .head.repo.full_name == $repo and (.head.ref | startswith("release-please--")))]')
           count=$(jq length <<<"$prs")
-          [[ "$count" -le 1 ]]
-          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
-            [[ "$count" == 1 ]] || exit 0
-            [[ "$(jq -r '.[0].number' <<<"$prs")" == "$EVENT_PR" ]] || exit 0
+          [[ "$count" -le 1 ]] || { echo 'Ambiguous release PR'; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$count" == 1 ]] || { echo 'Dispatch requires one existing release PR'; exit 1; }
           fi
           args=(release-pr --token "$GH_TOKEN" --repo-url "$GITHUB_REPOSITORY" --target-branch "$DEFAULT_BRANCH" --config-file .release-please-config.json --manifest-file .release-please-manifest.json)
           if [[ "$count" == 1 ]]; then
@@ -503,6 +515,12 @@ jobs:
             bash "$policy/release-pr-context.sh" "$number" "$RUNNER_TEMP/release-context"
             result=$(node "$policy/release-label-resolver.mjs" resolve --tags-file "$RUNNER_TEMP/release-context/tags.txt" --labels-file "$RUNNER_TEMP/release-context/labels.json" --events-file "$RUNNER_TEMP/release-context/events.json" --permissions-file "$RUNNER_TEMP/release-context/permissions.json")
             version=${result#release_as=}
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$version" ]]; then
+              echo 'Dispatch requires an authorized release label selection'; exit 1
+            fi
             if [[ -n "$version" ]]; then args+=(--release-as "$version"); fi
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            check_dispatch_head
           fi
           npx --yes release-please@17.6.0 "${args[@]}"

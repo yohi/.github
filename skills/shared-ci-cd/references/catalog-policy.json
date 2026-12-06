@@ -96,7 +96,7 @@
           ".release-please-manifest.json"
         ]
       ],
-      "note": "Release write permissions, manifest, label mode and caller release chain."
+      "note": "Release write permissions, manifest, label mode, default-branch dispatch, bot PR CI approval and caller release chain."
     },
     "common-release-version-guard": {
       "phase": 3,
@@ -109,7 +109,7 @@
           ".release-please-manifest.json"
         ]
       ],
-      "note": "Release PR trigger, label mode and existing tags; coordinate merge checks."
+      "note": "Release PR trigger, default-branch scope, label mode and existing tags; coordinate latest-head required checks and bot PR CI approval."
     },
     "common-publish-npm": {
       "phase": 3,
