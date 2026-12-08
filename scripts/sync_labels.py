@@ -324,8 +324,21 @@ def sync_repository(
     return stats
 
 
-def run(client: GitHubClient, labels: list[LabelDefinition], *, dry_run: bool) -> RunStats:
+def run(
+    client: GitHubClient,
+    labels: list[LabelDefinition],
+    *,
+    dry_run: bool,
+    repository_ids: set[int] | None = None,
+) -> RunStats:
     repositories = client.list_installation_repositories()
+    if repository_ids is not None:
+        if not repository_ids:
+            raise ValueError("Target repository IDs must not be empty")
+        repositories = [repo for repo in repositories if repo.get("id") in repository_ids]
+        found = {repo["id"] for repo in repositories}
+        if found != repository_ids:
+            raise ValueError("Target repository IDs not found in the App installation")
     stats = RunStats()
 
     for repository in repositories:
@@ -360,6 +373,12 @@ def run(client: GitHubClient, labels: list[LabelDefinition], *, dry_run: bool) -
     return stats
 
 
+def parse_repository_ids(value: str) -> set[int]:
+    if re.fullmatch(r"[1-9][0-9]*(,[1-9][0-9]*)*", value) is None:
+        raise argparse.ArgumentTypeError("Expected comma-separated positive repository IDs")
+    return {int(item) for item in value.split(",")}
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -372,6 +391,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Compute and log changes without issuing write requests",
+    )
+    parser.add_argument(
+        "--repository-ids",
+        type=parse_repository_ids,
+        help="Restrict synchronization to these installation repository IDs",
     )
     return parser.parse_args(argv)
 
@@ -395,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     client = GitHubClient(token, api_url)
 
     try:
-        stats = run(client, labels, dry_run=args.dry_run)
+        stats = run(client, labels, dry_run=args.dry_run, repository_ids=args.repository_ids)
     except (GitHubAPIError, ValueError) as exc:
         LOGGER.error("Global synchronization failure: %s", exc)
         return 2
