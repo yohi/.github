@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from scripts.sync_labels import (
     GitHubClient,
     LabelDefinition,
     load_config,
+    parse_repository_ids,
     run,
     sync_repository,
 )
@@ -169,6 +171,41 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(stats.repositories_succeeded, 2)
         self.assertEqual(stats.repositories_failed, 1)
         self.assertEqual(stats.repositories_skipped, 1)
+
+
+    def test_target_only(self) -> None:
+        client = FakeClient(repositories=[
+            {"id": 1, "full_name": "yohi/a"},
+            {"id": 2, "full_name": "yohi/b"},
+        ])
+        stats = run(client, [LabelDefinition("bug", "ffffff")],
+                    dry_run=False, repository_ids={2})
+        self.assertEqual(stats.repositories_succeeded, 1)
+        self.assertEqual([item[0] for item in client.created], ["yohi/b"])
+
+    def test_missing_target_fails_before_any_write(self) -> None:
+        client = FakeClient(repositories=[{"id": 1, "full_name": "yohi/a"}])
+        for target in ({1, 2}, set()):
+            with self.assertRaises(ValueError):
+                run(client, [LabelDefinition("bug", "ffffff")],
+                    dry_run=False, repository_ids=target)
+        self.assertEqual(client.created, [])
+        self.assertEqual(client.updated, [])
+
+    def test_target_archived_is_skipped(self) -> None:
+        client = FakeClient(repositories=[
+            {"id": 1, "full_name": "yohi/a", "archived": True},
+        ])
+        stats = run(client, [LabelDefinition("bug", "ffffff")],
+                    dry_run=False, repository_ids={1})
+        self.assertEqual(stats.repositories_skipped, 1)
+        self.assertEqual(client.created, [])
+
+    def test_repository_id_argument(self) -> None:
+        self.assertEqual(parse_repository_ids("1,2,1"), {1, 2})
+        for value in ("", "0", "-1", "1, 2", "1,", "1;2", "all"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                parse_repository_ids(value)
 
 
 class PaginationTests(unittest.TestCase):

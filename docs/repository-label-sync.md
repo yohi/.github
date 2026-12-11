@@ -97,10 +97,12 @@ The workflow runs in four modes:
 
 - Pull requests touching the controller: unit tests only; no GitHub App token is created and no labels are modified.
 - Pushes to `master` touching the controller: tests, then reconciliation with writes enabled.
-- Manual `workflow_dispatch`: tests, then reconciliation. `dry_run` defaults to `true`.
+- Manual `workflow_dispatch`: tests, then reconciliation. `dry_run` defaults to `true`. Optional `repository_ids` restricts the run to a comma-separated list of numeric installation repository IDs. An empty input preserves full reconciliation; missing target IDs fail before writes.
 - Daily scheduled reconciliation at 03:17 Asia/Tokyo: tests, then reconciliation with writes enabled.
 
 Use the manual dry run before introducing or changing a shared label taxonomy.
+
+An optional [Cloudflare Worker webhook receiver](../workers/label-sync-webhook/README.md) can dispatch a targeted reconciliation on repository creation or installation additions. The daily full synchronization remains the fallback. Deployment and credentials are managed explicitly by the owner.
 
 ## Failure handling
 
