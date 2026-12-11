@@ -23,6 +23,9 @@ DEFAULT_API_URL = "https://api.github.com"
 PAGE_SIZE = 100
 COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
 LOGGER = logging.getLogger("label-sync")
+RELEASE_LABEL_NAMES = frozenset(f"release: {name}" for name in (
+    "major", "minor", "patch", "alpha", "beta", "rc", "stable",
+))
 
 
 class ConfigError(ValueError):
@@ -373,6 +376,27 @@ def run(
     return stats
 
 
+def load_group(
+    group: str, config: Path | None, repository_ids: set[int] | None,
+) -> list[LabelDefinition]:
+    """Keep the opt-in release taxonomy out of automatic common sync."""
+    if group == "release":
+        if repository_ids is None or len(repository_ids) != 1:
+            raise ConfigError("Release labels require exactly one explicit repository ID")
+        if config is not None:
+            raise ConfigError("Release labels must use the canonical release configuration")
+        labels = load_config(Path(__file__).resolve().parents[1] / ".github/labels-release.yml")
+        if {label.name for label in labels} != RELEASE_LABEL_NAMES:
+            raise ConfigError("Release configuration must contain exactly the seven fixed labels")
+        return labels
+    if group != "common":
+        raise ConfigError("Unknown label group")
+    labels = load_config(config if config is not None else Path(".github/labels.yml"))
+    if any(label.name.casefold().startswith("release:") for label in labels):
+        raise ConfigError("Release labels are forbidden in the common configuration")
+    return labels
+
+
 def parse_repository_ids(value: str) -> set[int]:
     if re.fullmatch(r"[1-9][0-9]*(,[1-9][0-9]*)*", value) is None:
         raise argparse.ArgumentTypeError("Expected comma-separated positive repository IDs")
@@ -384,8 +408,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path(".github/labels.yml"),
-        help="Path to canonical labels YAML",
+        help="Override common labels YAML (not allowed for release group)",
+    )
+    parser.add_argument(
+        "--group", choices=("common", "release"), default="common",
+        help="Label group; release requires exactly one explicit repository ID",
     )
     parser.add_argument(
         "--dry-run",
@@ -405,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
 
     try:
-        labels = load_config(args.config)
+        labels = load_group(args.group, args.config, args.repository_ids)
     except ConfigError as exc:
         LOGGER.error("Configuration validation failed: %s", exc)
         return 2

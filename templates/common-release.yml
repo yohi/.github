@@ -4,6 +4,8 @@ on:
   push:
     branches: [master]
   # Label-driven mode only: uncomment workflow_dispatch and set label_driven: true.
+  # Provision the fixed labels for this repository as an approved adoption step;
+  # see docs/repository-label-sync.md#opt-in-release-labels in yohi/.github.
   # Run on the default branch after setting all release labels on the existing PR.
   # Dispatch requires the supported single-root Node config, exact candidate branch,
   # default pending label and standard body; see docs/common-ci-cd.md.

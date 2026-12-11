@@ -12,6 +12,9 @@ from scripts.sync_labels import (
     GitHubClient,
     LabelDefinition,
     load_config,
+    load_group,
+    parse_args,
+    RELEASE_LABEL_NAMES,
     parse_repository_ids,
     run,
     sync_repository,
@@ -116,6 +119,62 @@ labels:
         )
         with self.assertRaises(ConfigError):
             load_config(path)
+
+
+class LabelGroupTests(unittest.TestCase):
+    def test_common_and_release_are_separate(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        common = load_group("common", root / ".github/labels.yml", None)
+        release = load_group("release", None, {42})
+        self.assertEqual({label.name for label in common}, {"coderabbit:review", "ocr:review"})
+        self.assertEqual({label.name for label in release}, RELEASE_LABEL_NAMES)
+        self.assertEqual(len(release), 7)
+        self.assertFalse({label.name for label in common} & {label.name for label in release})
+
+    def test_release_requires_one_target_and_canonical_config(self) -> None:
+        for ids in (None, set(), {1, 2}):
+            with self.subTest(ids=ids), self.assertRaises(ConfigError):
+                load_group("release", None, ids)
+        with self.assertRaises(ConfigError):
+            load_group("release", Path(".github/labels.yml"), {1})
+        with self.assertRaises(ConfigError):
+            load_group("common", Path(__file__).resolve().parents[1] / ".github/labels-release.yml", None)
+
+    def test_default_group_is_common(self) -> None:
+        self.assertEqual(parse_args([]).group, "common")
+        self.assertEqual(parse_args(["--repository-ids", "42"]).group, "common")
+
+    def test_release_target_only_and_local_labels_preserved(self) -> None:
+        client = FakeClient(
+            repositories=[{"id": 1, "full_name": "yohi/no-release"},
+                          {"id": 2, "full_name": "yohi/with-release"}],
+            labels_by_repo={"yohi/with-release": [
+                {"name": "release: version=1.2.3", "color": "ffffff", "description": ""},
+                {"name": "local", "color": "ffffff", "description": ""},
+            ]},
+        )
+        labels = load_group("release", None, {2})
+        dry = run(client, labels, dry_run=True, repository_ids={2})
+        self.assertEqual(dry.created, 7)
+        self.assertEqual(client.created, [])
+        self.assertEqual(client.updated, [])
+        stats = run(client, labels, dry_run=False, repository_ids={2})
+        self.assertEqual(stats.repositories_succeeded, 1)
+        self.assertEqual(stats.kept, 2)
+        self.assertEqual({repo for repo, _ in client.created}, {"yohi/with-release"})
+        self.assertEqual({label.name for _, label in client.created}, RELEASE_LABEL_NAMES)
+
+    def test_common_sync_does_not_recreate_or_update_release_labels(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        client = FakeClient(
+            repositories=[{"id": 1, "full_name": "yohi/repo"}],
+            labels_by_repo={"yohi/repo": [{"name": "release: major", "color": "ffffff"}]},
+        )
+        stats = run(client, load_group("common", root / ".github/labels.yml", None), dry_run=False)
+        self.assertEqual(stats.created, 2)
+        self.assertEqual(stats.kept, 1)
+        self.assertEqual(client.updated, [])
+        self.assertFalse(any(label.name.startswith("release:") for _, label in client.created))
 
 
 class SyncTests(unittest.TestCase):
