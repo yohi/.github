@@ -1,0 +1,25 @@
+version: 1
+
+# Opt-in only: never included in the common webhook or scheduled sync.
+labels:
+  - name: "release: major"
+    color: "B60205"
+    description: "Select a major version bump (breaking changes)."
+  - name: "release: minor"
+    color: "1D76DB"
+    description: "Select a minor version bump (backward-compatible features)."
+  - name: "release: patch"
+    color: "0E8A16"
+    description: "Select a patch version bump (backward-compatible fixes)."
+  - name: "release: alpha"
+    color: "D4C5F9"
+    description: "Select the alpha prerelease channel."
+  - name: "release: beta"
+    color: "FBCA04"
+    description: "Select the beta prerelease channel."
+  - name: "release: rc"
+    color: "F9D0C4"
+    description: "Select the release candidate channel."
+  - name: "release: stable"
+    color: "2DA44E"
+    description: "Select the stable release channel."

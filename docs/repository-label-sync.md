@@ -55,7 +55,7 @@ The workflow generates a short-lived installation token with `actions/create-git
 
 ## Canonical label file
 
-The canonical configuration is `.github/labels.yml`:
+The canonical common configuration is `.github/labels.yml`. It is the only taxonomy used by automatic webhook, push and scheduled reconciliation. Release-specific labels are forbidden in this file:
 
 ```yaml
 version: 1
@@ -78,9 +78,36 @@ Rules:
 
 The canonical file is already populated. Consult [the actual label definition](../.github/labels.yml) for the current taxonomy; it is the single source of truth. Do not assume controller setup is a no-op. Validate proposed taxonomy changes with an explicitly authorized dry run before reconciliation. Label descriptions are metadata, not proof that a review trigger is configured in each target repository.
 
+## Opt-in release labels
+
+[.github/labels-release.yml](../.github/labels-release.yml) is the canonical opt-in taxonomy: major/minor/patch and alpha/beta/rc/stable. Do not add release labels to the common file. An explicit version label (for example `release: version=1.2.3`) is repository-local and is never created or modified by these groups.
+
+During approved manual adoption of **label-driven** common Release Please (caller and guard with `label_driven: true`), or for an already adopted repository, provision the fixed labels as a separate, explicit step. Repositories without label-driven release do not need this step. Inspect the caller and guard in the intended target first; the central controller does not read target workflows or infer adoption. The operator must authorize the specific target before dispatch.
+
+Using GitHub CLI with access to the target and central repository, replace `TARGET` with the intended repository and run the dry run:
+
+```bash
+TARGET=yohi/REPOSITORY
+REPO_ID=$(gh api "repos/$TARGET" --jq .id) &&
+  gh workflow run sync-labels.yml --repo yohi/.github --ref master \
+    -f label_group=release -f repository_ids="$REPO_ID" -f dry_run=true
+```
+
+Inspect the run, confirm the intended repository and proposed changes, then, only with authorization for the label writes:
+
+```bash
+REPO_ID=$(gh api "repos/$TARGET" --jq .id) &&
+  gh workflow run sync-labels.yml --repo yohi/.github --ref master \
+    -f label_group=release -f repository_ids="$REPO_ID" -f dry_run=false
+```
+
+Verify with `gh label list --repo "$TARGET" --limit 100`. Provisioning creates or reconciles label definitions only; it never attaches labels to a PR or triggers a release. Existing custom and explicit version labels are preserved. Re-run for an opted-in repository if its fixed labels drift. If release is removed, the controller does not delete any existing labels. No bulk backfill is performed automatically.
+
+The release group requires manual dispatch, a single positive repository ID, and master for writes. The CLI additionally rejects missing/multiple target IDs and a custom release configuration before GitHub reconciliation. The existing App installation membership validation applies. No new App permissions, Worker changes or credentials are required. The dispatcher has repository-scoped Actions write permission, not workflow/input-scoped permission; the Worker continues sending only common inputs.
+
 ## Reconciliation behavior
 
-For every active repository in the GitHub App installation:
+For each active repository selected for the requested group:
 
 - Missing canonical label: create it.
 - Existing canonical label with different name casing, color, or description: update it.
@@ -97,7 +124,7 @@ The workflow runs in four modes:
 
 - Pull requests touching the controller: unit tests only; no GitHub App token is created and no labels are modified.
 - Pushes to `master` touching the controller: tests, then reconciliation with writes enabled.
-- Manual `workflow_dispatch`: tests, then reconciliation. `dry_run` defaults to `true`. Optional `repository_ids` restricts the run to a comma-separated list of numeric installation repository IDs. An empty input preserves full reconciliation; missing target IDs fail before writes.
+- Manual `workflow_dispatch`: tests, then reconciliation. `dry_run` defaults to `true`. Optional `repository_ids` restricts the run to a comma-separated list of numeric installation repository IDs. An empty input preserves full common reconciliation; missing target IDs fail before writes. Optional `label_group` defaults to `common`; `release` requires exactly one ID and is never selected by automatic events.
 - Daily scheduled reconciliation at 03:17 Asia/Tokyo: tests, then reconciliation with writes enabled.
 
 Use the manual dry run before introducing or changing a shared label taxonomy.

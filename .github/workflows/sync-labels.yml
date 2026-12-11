@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/labels.yml
+      - .github/labels-release.yml
       - .github/workflows/sync-labels.yml
       - scripts/sync_labels.py
       - tests/test_sync_labels.py
@@ -14,6 +15,7 @@ on:
       - master
     paths:
       - .github/labels.yml
+      - .github/labels-release.yml
       - .github/workflows/sync-labels.yml
       - scripts/sync_labels.py
       - tests/test_sync_labels.py
@@ -27,10 +29,18 @@ on:
         default: true
         type: boolean
       repository_ids:
-        description: Comma-separated repository IDs (empty means all installation repositories)
+        description: Repository IDs (empty means all for common; exactly one required for release)
         required: false
         default: ""
         type: string
+      label_group:
+        description: Common labels or explicit opt-in release labels
+        type: choice
+        options:
+          - common
+          - release
+        default: common
+        required: false
   schedule:
     - cron: "17 3 * * *"
       timezone: "Asia/Tokyo"
@@ -108,9 +118,20 @@ jobs:
           GITHUB_API_URL: ${{ github.api_url }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
           REPOSITORY_IDS: ${{ github.event_name == 'workflow_dispatch' && inputs.repository_ids || '' }}
+          LABEL_GROUP: ${{ github.event_name == 'workflow_dispatch' && inputs.label_group || 'common' }}
         shell: bash
         run: |
-          args=(--config .github/labels.yml)
+          if [[ "$LABEL_GROUP" == "release" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" || ! "$REPOSITORY_IDS" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Release labels require manual dispatch and exactly one repository ID" >&2
+              exit 2
+            fi
+            if [[ "$DRY_RUN" != "true" && "$GITHUB_REF" != "refs/heads/master" ]]; then
+              echo "Release label writes require master" >&2
+              exit 2
+            fi
+          fi
+          args=(--group "$LABEL_GROUP")
           if [[ "$DRY_RUN" == "true" ]]; then
             args+=(--dry-run)
           fi
