@@ -305,6 +305,19 @@
       "mode": "manual",
       "signals": [],
       "note": "Public HTTPS only; explicit endpoint and trigger approval."
+    },
+    "common-recover-pending-release": {
+      "phase": 3,
+      "mode": "manual",
+      "signals": [
+        [
+          "package.json"
+        ],
+        [
+          ".release-please-manifest.json"
+        ]
+      ],
+      "note": "Explicit default-branch dispatch, exact tested SHA and same-run artifact digest; stable pending Release Please PR only. Release/package/asset writes require separate owner approval. Never auto-adopt."
     }
   }
 }
