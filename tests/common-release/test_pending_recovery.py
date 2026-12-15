@@ -30,19 +30,41 @@ def mutate(name):
     save()
 def fail():
     sys.exit(1)
-if tool == "npm":
-    if args[0] == "view":
-        if "dist.integrity" in args:
-            if s["integrity"] is None:
-                emit({"error": {"code": "E404"}})
-                fail()
-            emit(s["integrity"])
-        elif "dist-tags.latest" in args:
-            emit(s["latest"])
-        else: fail()
-    elif args[0] == "publish":
+if tool == "curl":
+    # npm registry package metadata (packument), not a version-specific npm view.
+    if args[-1] != "https://npm.pkg.github.com/@fixture%2Fpkg":
+        fail()
+    if "--config" not in args or sys.stdin.read() != 'header = "Authorization: Bearer fixture-token"\n':
+        fail()
+    if s["transport_failure"]:
+        fail()
+    s["registry_reads"] += 1
+    if s["race"] and s["registry_reads"] == 2:
+        s["versions"]["2.4.0"] = None
+        s["latest"] = "2.4.0"
+    save()
+    status = s["registry_status"]
+    if status == 200:
+        response = {
+            "name": "@fixture/pkg",
+            "versions": {version: {"name": "@fixture/pkg", "version": version,
+                                   "dist": {"integrity": integrity}}
+                         for version, integrity in s["versions"].items()},
+            "dist-tags": ({"latest": s["latest"]} if s["latest"] is not None else {}),
+        }
+    else:
+        response = {"error": "Not found" if status == 404 else "Unauthorized or unavailable"}
+    raw = s["registry_override"]
+    pathlib.Path(args[args.index("--output") + 1]).write_text(
+        json.dumps(response) if raw is None else raw
+    )
+    print(status, end="")
+elif tool == "npm":
+    if args[0] == "publish" and "--ignore-scripts" in args and args[args.index("--tag") + 1] == "latest":
         mutate("publish")
-        s["integrity"] = "sha512-" + base64.b64encode(hashlib.sha512(pathlib.Path(args[1]).read_bytes()).digest()).decode()
+        if "2.3.0" in s["versions"]:
+            fail()
+        s["versions"]["2.3.0"] = "sha512-" + base64.b64encode(hashlib.sha512(pathlib.Path(args[1]).read_bytes()).digest()).decode()
         s["latest"] = "2.3.0"
         save()
     else: fail()
@@ -93,7 +115,7 @@ else: fail()
 '''
 
 
-@unittest.skipUnless(all(shutil.which(x) for x in ("git", "node", "jq", "openssl", "bash")), "runner dependencies missing")
+@unittest.skipUnless(all(shutil.which(x) for x in ("git", "node", "jq", "openssl", "bash", "python3", "curl")), "runner dependencies missing")
 class RecoveryTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -129,10 +151,12 @@ class RecoveryTest(unittest.TestCase):
             "labels": [{"name": "autorelease: pending"}],
         }
         self.set_state({"sha": sha, "pr": pr, "pending_count": 1, "release": False,
-                        "asset": False, "integrity": None, "latest": None, "writes": [], "fail_upload": False})
+                        "asset": False, "versions": {"2.2.0": None}, "latest": "2.2.0",
+                        "registry_status": 200, "registry_override": None, "registry_reads": 0,
+                        "transport_failure": False, "race": False, "writes": [], "fail_upload": False})
         mock_dir = self.root / "bin"
         mock_dir.mkdir()
-        for tool in ("gh", "npm"):
+        for tool in ("gh", "npm", "curl"):
             path = mock_dir / tool
             path.write_text(MOCK)
             path.chmod(0o700)
@@ -141,7 +165,7 @@ class RecoveryTest(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{mock_dir}:{os.environ['PATH']}", MOCK_STATE=str(self.state_path),
                         GITHUB_SHA=sha, EXPECTED_SHA=sha, GITHUB_REPOSITORY="fixture/pkg",
                         GITHUB_ACTOR="fixture", GITHUB_TRIGGERING_ACTOR="fixture", DEFAULT_BRANCH="master",
-                        OWNER="fixture", VERSION="2.3.0", FILE="fixture.tgz",
+                        OWNER="fixture", VERSION="2.3.0", FILE="fixture.tgz", NODE_AUTH_TOKEN="fixture-token",
                         DIGEST=hashlib.sha256(self.artifact.read_bytes()).hexdigest(), RUNNER_TEMP=str(runner))
 
     def run_git(self, *args):
@@ -202,7 +226,85 @@ class RecoveryTest(unittest.TestCase):
     def test_registry_conflict_never_overwrites(self):
         self.run_git("tag", "v2.3.0")
         s = self.state()
-        s.update(release=True, integrity="sha512-conflict")
+        s.update(release=True, latest="2.3.0")
+        s["versions"]["2.3.0"] = "sha512-" + base64.b64encode(bytes(64)).decode()
         self.set_state(s)
         self.assertNotEqual(self.run_recovery().returncode, 0)
         self.assertEqual(self.state()["writes"], [])
+
+    def assert_blocked_without_writes(self, **changes):
+        s = self.state()
+        s.update(changes)
+        self.set_state(s)
+        result = self.run_recovery()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.state()["writes"], [], result.stderr)
+        return result
+
+    def test_newer_stable_even_when_latest_is_older(self):
+        self.assert_blocked_without_writes(versions={"2.2.0": None, "2.10.0": None})
+
+    def test_newer_latest_prerelease(self):
+        self.assert_blocked_without_writes(
+            versions={"2.2.0": None, "2.4.0-rc.1": None}, latest="2.4.0-rc.1"
+        )
+
+    def test_older_latest_and_target_only_absent(self):
+        s = self.state()
+        s.update(versions={"2.2.10": None, "2.3.0-rc.10": None, "2.4.0-alpha.1": None},
+                 latest="2.3.0-rc.10")
+        self.set_state(s)
+        result = self.run_recovery()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(self.state()["writes"], ["release", "publish", "upload", "label-tagged", "label-pending-delete"])
+        self.assertGreaterEqual(self.state()["registry_reads"], 3)
+
+    def test_package_404_is_not_proof_of_first_publication(self):
+        self.assert_blocked_without_writes(registry_status=404, versions={}, latest=None)
+
+    def test_empty_success_metadata_is_ambiguous(self):
+        self.assert_blocked_without_writes(versions={}, latest=None)
+
+    def test_registry_auth_transport_and_http_fail_closed(self):
+        for status, transport in ((401, False), (403, False), (429, False), (500, False), (200, True)):
+            with self.subTest(status=status, transport=transport):
+                self.assert_blocked_without_writes(registry_status=status, transport_failure=transport)
+
+    def test_malformed_or_ambiguous_metadata(self):
+        for raw in (
+            "{", "[]", '{"name":"@fixture/pkg","versions":[],"dist-tags":{}}',
+            '{"name":"@fixture/pkg","name":"@fixture/pkg","versions":{},"dist-tags":{}}',
+            '{"name":"@fixture/pkg","versions":{"2.2.0":{"name":"@fixture/pkg","version":"2.2.0"}},"dist-tags":{"latest":"2.4.0"}}',
+        ):
+            with self.subTest(raw=raw):
+                self.assert_blocked_without_writes(registry_override=raw)
+
+    def test_invalid_semver_never_writes(self):
+        for version in ("2.03.0", "2.3.0-rc.01", "v2.2.0", "2.3.0+alias"):
+            with self.subTest(version=version):
+                self.assert_blocked_without_writes(versions={"2.2.0": None, version: None})
+
+    def test_registry_advances_after_release_creation_before_publish(self):
+        s = self.state()
+        s["race"] = True
+        self.set_state(s)
+        result = self.run_recovery()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        # The first write is already committed; no package/asset/label mutation follows.
+        self.assertEqual(self.state()["writes"], ["release"])
+        self.assertEqual(self.state()["latest"], "2.4.0")
+        self.assertEqual(self.run_git("rev-list", "-n", "1", "v2.3.0"), self.env["EXPECTED_SHA"])
+
+    def test_newer_stable_latest_never_writes(self):
+        self.assert_blocked_without_writes(versions={"2.2.0": None, "2.4.0": None}, latest="2.4.0")
+
+
+class RecoveryConcurrencyTest(unittest.TestCase):
+    def test_matches_release_please_job_concurrency(self):
+        import re
+
+        pattern = r"(?m)^    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)$"
+        recovery = re.findall(pattern, WORKFLOW.read_text())
+        normal = re.findall(pattern, WORKFLOW.with_name("common-release-please.yml").read_text())
+        self.assertEqual(recovery, [("common-release-${{ github.repository }}", "false")])
+        self.assertIn(recovery[0], normal)

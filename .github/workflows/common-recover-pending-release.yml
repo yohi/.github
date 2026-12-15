@@ -24,6 +24,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Share the Release Please job lock; this does not lock external publishers.
+    concurrency:
+      group: common-release-${{ github.repository }}
+      cancel-in-progress: false
     permissions:
       contents: write
       packages: write
@@ -128,15 +132,104 @@ jobs:
           integrity="sha512-$(openssl dgst -sha512 -binary "$artifact" | openssl base64 -A)"
           registry=https://npm.pkg.github.com
           read_registry() {
-            local output="$RUNNER_TEMP/recovery-registry.json"
-            if npm view "$name@$VERSION" dist.integrity --registry="$registry" --json >"$output" 2>"$RUNNER_TEMP/recovery-npm.err"; then
-              jq -e 'type == "string" and startswith("sha512-")' "$output" >/dev/null || die "Unknown registry integrity"
-              registry_state="$(jq -r . "$output")"
-            elif jq -e '.error.code == "E404"' "$output" >/dev/null 2>&1; then
-              registry_state=absent
-            else
-              die "Registry lookup failed; refusing publication"
+            local output="$RUNNER_TEMP/recovery-registry.json" status snapshot
+            # A package-level packument is a single snapshot of versions, tags and
+            # integrity. A version-specific npm view E404 is not absence evidence.
+            # Do not send credentials in argv, follow redirects or use npm's cache.
+            [[ "$NODE_AUTH_TOKEN" =~ ^[A-Za-z0-9._~-]+$ ]] || die "Invalid registry credential"
+            if ! status="$(printf 'header = "Authorization: Bearer %s"\n' "$NODE_AUTH_TOKEN" |
+              curl --disable --config - --silent --show-error --proto '=https' \
+                --connect-timeout 10 --max-time 60 \
+                --header 'Accept: application/json' --header 'Cache-Control: no-cache, no-store' \
+                --output "$output" --write-out '%{http_code}' "$registry/${name/\//%2F}")"; then
+              die "Registry transport failed; refusing publication"
             fi
+            # GitHub Packages access is package-scoped. Neither a 404 nor a
+            # visibility-filtered inventory proves an entirely new package absent.
+            # This recovery supports existing packages with authoritative metadata.
+            case "$status" in
+              200) ;;
+              404) die "Package absent or inaccessible; first publication not established";;
+              *) die "Registry HTTP status $status; refusing publication";;
+            esac
+            if ! snapshot="$(python3 - "$output" "$name" "$VERSION" "$integrity" <<'PY'
+          import json
+          import re
+          import sys
+
+          path, name, target_version, expected_integrity = sys.argv[1:]
+          pattern = re.compile(
+              r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+              r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+              r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+          )
+
+          def require(condition):
+              if not condition:
+                  raise ValueError("Invalid or unsafe registry metadata")
+
+          def unique(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result)
+                  result[key] = value
+              return result
+
+          def invalid_constant(value):
+              raise ValueError("Invalid JSON constant")
+
+          def semver(value):
+              require(isinstance(value, str))
+              match = pattern.fullmatch(value)
+              require(match is not None)
+              pre = match.group(4)
+              if pre:
+                  for identifier in pre.split("."):
+                      require(not (identifier.isdigit() and len(identifier) > 1 and identifier[0] == "0"))
+              return tuple(map(int, match.groups()[:3])), pre
+
+          # Only comparisons against a stable target are needed. For identical
+          # numeric cores, every prerelease precedes the stable target.
+          try:
+              with open(path, encoding="utf-8") as source:
+                  doc = json.load(source, object_pairs_hook=unique, parse_constant=invalid_constant)
+              require(isinstance(doc, dict) and doc.get("name") == name and "error" not in doc)
+              versions, tags = doc.get("versions"), doc.get("dist-tags")
+              require(isinstance(versions, dict) and bool(versions) and isinstance(tags, dict))
+              target, _ = semver(target_version)
+              for version, manifest in versions.items():
+                  core, pre = semver(version)
+                  require(isinstance(manifest, dict) and manifest.get("name") == name and manifest.get("version") == version)
+                  require(not (pre is None and core > target))
+                  # Do not publish an ambiguous equal-precedence build alias.
+                  require(not (pre is None and core == target and version != target_version))
+              for version in tags.values():
+                  semver(version)
+                  require(version in versions)
+              latest = tags.get("latest")
+              core, _ = semver(latest)
+              require(core <= target)
+              state = "absent"
+              if target_version in versions:
+                  dist = versions[target_version].get("dist")
+                  require(isinstance(dist, dict))
+                  require(dist.get("integrity") == expected_integrity)
+                  require(latest == target_version)
+                  state = expected_integrity
+              print(json.dumps({"state": state, "latest": latest}))
+          except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+              sys.exit("Registry metadata invalid, newer, or inconsistent; refusing publication")
+          PY
+            )"; then
+              die "Registry preflight rejected"
+            fi
+            registry_state="$(jq -er '.state' <<<"$snapshot")"
+            registry_latest="$(jq -er '.latest' <<<"$snapshot")"
+          }
+          verify_registry_publication() {
+            read_registry
+            [[ "$registry_state" == "$integrity" ]] || die "Published registry artifact could not be verified"
+            [[ "$registry_latest" == "$VERSION" ]] || die "Registry latest tag does not match recovered version"
           }
           verify_tag() {
             local object type sha
@@ -165,14 +258,15 @@ jobs:
           if [[ "$registry_state" == absent ]]; then
             check_head
             verify_tag
+            # Refresh the full registry snapshot immediately before mutation.
+            # No distributed transaction is provided by npm or GitHub Actions.
+            read_registry
+            [[ "$registry_state" == absent ]] || die "Registry target appeared during recovery"
             npm publish "./$artifact" --registry="$registry" --tag latest --ignore-scripts
           else
             [[ "$registry_state" == "$integrity" ]] || die "Existing registry artifact differs"
           fi
-          read_registry
-          [[ "$registry_state" == "$integrity" ]] || die "Published registry artifact could not be verified"
-          latest="$(npm view "$name" dist-tags.latest --registry="$registry" --json | jq -er 'select(type == "string")')"
-          [[ "$latest" == "$VERSION" ]] || die "Registry latest tag does not match recovered version"
+          verify_registry_publication
           verify_tag
           count="$(gh release view "$tag" --json assets | jq -er --arg file "$FILE" '[.assets[] | select(.name == $file)] | length')"
           case "$count" in
@@ -185,6 +279,7 @@ jobs:
           [[ "$(sha256sum "$RUNNER_TEMP/recovered-asset/$FILE" | cut -d' ' -f1)" == "$DIGEST" ]] || die "Published release asset differs"
           check_head
           verify_tag
+          verify_registry_publication
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")"
           jq -e --arg sha "$merge_sha" --arg base "$DEFAULT_BRANCH" '
             .merged == true and .merge_commit_sha == $sha and .base.ref == $base and
