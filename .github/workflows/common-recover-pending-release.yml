@@ -1,0 +1,291 @@
+name: Recover pending stable release
+on:
+  workflow_call:
+    inputs:
+      expected_sha:
+        type: string
+        required: true
+      expected_version:
+        type: string
+        required: true
+      artifact_name:
+        type: string
+        required: true
+      asset_file:
+        type: string
+        required: true
+      artifact_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  recover:
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Share the Release Please job lock; this does not lock external publishers.
+    concurrency:
+      group: common-release-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: .common-recovery-artifact
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          registry-url: https://npm.pkg.github.com
+          scope: ${{ format('@{0}', github.repository_owner) }}
+      - name: Validate pending release and recover exact artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OWNER: ${{ github.repository_owner }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          VERSION: ${{ inputs.expected_version }}
+          FILE: ${{ inputs.asset_file }}
+          DIGEST: ${{ inputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*" >&2; exit 1; }
+          check_head() {
+            [[ "$EXPECTED_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]] || die "Source SHA mismatch"
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq '.object.sha')" == "$EXPECTED_SHA" ]] || die "Default branch advanced; recovery stopped"
+          }
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || die "Expected full SHA required"
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "Only stable SemVer recovery is supported"
+          [[ "$FILE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.tgz$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]] || die "Invalid artifact identity"
+          check_head
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq '.permission')"
+            case "$permission" in admin|maintain|write) ;; *) die "Unauthorized recovery actor";; esac
+          done
+          tag="v$VERSION"
+          artifact=".common-recovery-artifact/$FILE"
+          [[ -f "$artifact" && ! -L "$artifact" && -s "$artifact" ]] || die "Artifact missing"
+          [[ "$(sha256sum "$artifact" | cut -d' ' -f1)" == "$DIGEST" ]] || die "Artifact digest mismatch"
+          tar -xOzf "$artifact" package/package.json > "$RUNNER_TEMP/recovery-package.json"
+          name="$(node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
+          const source = read('package.json');
+          const packed = read(process.env.RUNNER_TEMP + '/recovery-package.json');
+          const manifest = read('.release-please-manifest.json');
+          const version = process.env.VERSION;
+          if (source.version !== version || manifest['.'] !== version ||
+              packed.version !== version || source.name !== packed.name ||
+              !/^@[a-z0-9_-]+\/[a-z0-9][a-z0-9._-]*$/.test(source.name) ||
+              !source.name.startsWith('@' + process.env.OWNER.toLowerCase() + '/') ||
+              packed.publishConfig?.registry?.replace(/\/$/, '') !== 'https://npm.pkg.github.com' ||
+              packed.publishConfig?.tag || packed.publishConfig?.access || packed.publishConfig?.provenance) process.exit(1);
+          console.log(source.name);
+          NODE
+          )"
+          # Do not recover an older release after a newer stable or prerelease tag.
+          git tag --list 'v[0-9]*' > "$RUNNER_TEMP/recovery-tags"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const target = process.env.VERSION.split('.').map(BigInt);
+          const tags = fs.readFileSync(process.env.RUNNER_TEMP + '/recovery-tags', 'utf8').trim().split('\n');
+          for (const tag of tags) {
+            const m = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/.exec(tag);
+            if (!m) continue;
+            const core = m.slice(1, 4).map(BigInt);
+            for (let i = 0; i < 3; i++) {
+              if (core[i] > target[i]) throw Error('Newer release tag exists');
+              if (core[i] < target[i]) break;
+            }
+          }
+          NODE
+          pending="$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=closed -f base="$DEFAULT_BRANCH" -F per_page=100 |
+            jq -es 'if length > 0 and all(.[]; type == "array") then
+              [ .[][] | select(.merged_at != null and (.labels | any(.name == "autorelease: pending"))) ]
+            else error("Invalid PR inventory") end')"
+          [[ "$(jq length <<<"$pending")" == 1 ]] || die "Expected exactly one merged pending release PR"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg base "$DEFAULT_BRANCH" --arg version "$VERSION" '
+            .[0] | .base.ref == $base and .base.repo.full_name == $repo and
+            .head.repo.full_name == $repo and (.head.ref | startswith("release-please--")) and
+            .title == ("chore(" + $base + "): release " + $version) and
+            (.merge_commit_sha | test("^[0-9a-f]{40}$"))' <<<"$pending" >/dev/null || die "Pending PR identity mismatch"
+          number="$(jq -r '.[0].number' <<<"$pending")"
+          merge_sha="$(jq -r '.[0].merge_commit_sha' <<<"$pending")"
+          git merge-base --is-ancestor "$merge_sha" "$EXPECTED_SHA" || die "Pending PR is not an ancestor"
+          git show "$merge_sha:package.json" > "$RUNNER_TEMP/recovery-original-package.json"
+          git show "$merge_sha:.release-please-manifest.json" > "$RUNNER_TEMP/recovery-original-manifest.json"
+          jq -e --arg name "$name" --arg version "$VERSION" '.name == $name and .version == $version' "$RUNNER_TEMP/recovery-original-package.json" >/dev/null
+          jq -e --arg version "$VERSION" '.["."] == $version' "$RUNNER_TEMP/recovery-original-manifest.json" >/dev/null
+          integrity="sha512-$(openssl dgst -sha512 -binary "$artifact" | openssl base64 -A)"
+          registry=https://npm.pkg.github.com
+          read_registry() {
+            local output="$RUNNER_TEMP/recovery-registry.json" status snapshot
+            # A package-level packument is a single snapshot of versions, tags and
+            # integrity. A version-specific npm view E404 is not absence evidence.
+            # Do not send credentials in argv, follow redirects or use npm's cache.
+            [[ "$NODE_AUTH_TOKEN" =~ ^[A-Za-z0-9._~-]+$ ]] || die "Invalid registry credential"
+            if ! status="$(printf 'header = "Authorization: Bearer %s"\n' "$NODE_AUTH_TOKEN" |
+              curl --disable --config - --silent --show-error --proto '=https' \
+                --connect-timeout 10 --max-time 60 \
+                --header 'Accept: application/json' --header 'Cache-Control: no-cache, no-store' \
+                --output "$output" --write-out '%{http_code}' "$registry/${name/\//%2F}")"; then
+              die "Registry transport failed; refusing publication"
+            fi
+            # GitHub Packages access is package-scoped. Neither a 404 nor a
+            # visibility-filtered inventory proves an entirely new package absent.
+            # This recovery supports existing packages with authoritative metadata.
+            case "$status" in
+              200) ;;
+              404) die "Package absent or inaccessible; first publication not established";;
+              *) die "Registry HTTP status $status; refusing publication";;
+            esac
+            if ! snapshot="$(python3 - "$output" "$name" "$VERSION" "$integrity" <<'PY'
+          import json
+          import re
+          import sys
+
+          path, name, target_version, expected_integrity = sys.argv[1:]
+          pattern = re.compile(
+              r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+              r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+              r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+          )
+
+          def require(condition):
+              if not condition:
+                  raise ValueError("Invalid or unsafe registry metadata")
+
+          def unique(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result)
+                  result[key] = value
+              return result
+
+          def invalid_constant(value):
+              raise ValueError("Invalid JSON constant")
+
+          def semver(value):
+              require(isinstance(value, str))
+              match = pattern.fullmatch(value)
+              require(match is not None)
+              pre = match.group(4)
+              if pre:
+                  for identifier in pre.split("."):
+                      require(not (identifier.isdigit() and len(identifier) > 1 and identifier[0] == "0"))
+              return tuple(map(int, match.groups()[:3])), pre
+
+          # Only comparisons against a stable target are needed. For identical
+          # numeric cores, every prerelease precedes the stable target.
+          try:
+              with open(path, encoding="utf-8") as source:
+                  doc = json.load(source, object_pairs_hook=unique, parse_constant=invalid_constant)
+              require(isinstance(doc, dict) and doc.get("name") == name and "error" not in doc)
+              versions, tags = doc.get("versions"), doc.get("dist-tags")
+              require(isinstance(versions, dict) and bool(versions) and isinstance(tags, dict))
+              target, _ = semver(target_version)
+              for version, manifest in versions.items():
+                  core, pre = semver(version)
+                  require(isinstance(manifest, dict) and manifest.get("name") == name and manifest.get("version") == version)
+                  require(not (pre is None and core > target))
+                  # Do not publish an ambiguous equal-precedence build alias.
+                  require(not (pre is None and core == target and version != target_version))
+              for version in tags.values():
+                  semver(version)
+                  require(version in versions)
+              latest = tags.get("latest")
+              core, _ = semver(latest)
+              require(core <= target)
+              state = "absent"
+              if target_version in versions:
+                  dist = versions[target_version].get("dist")
+                  require(isinstance(dist, dict))
+                  require(dist.get("integrity") == expected_integrity)
+                  require(latest == target_version)
+                  state = expected_integrity
+              print(json.dumps({"state": state, "latest": latest}))
+          except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+              sys.exit("Registry metadata invalid, newer, or inconsistent; refusing publication")
+          PY
+            )"; then
+              die "Registry preflight rejected"
+            fi
+            registry_state="$(jq -er '.state' <<<"$snapshot")"
+            registry_latest="$(jq -er '.latest' <<<"$snapshot")"
+          }
+          verify_registry_publication() {
+            read_registry
+            [[ "$registry_state" == "$integrity" ]] || die "Published registry artifact could not be verified"
+            [[ "$registry_latest" == "$VERSION" ]] || die "Registry latest tag does not match recovered version"
+          }
+          verify_tag() {
+            local object type sha
+            object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+            type="$(jq -r '.object.type' <<<"$object")"
+            sha="$(jq -r '.object.sha' <<<"$object")"
+            if [[ "$type" == tag ]]; then
+              [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "Invalid tag object"
+              object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha")"
+              type="$(jq -r '.object.type' <<<"$object")"
+              sha="$(jq -r '.object.sha' <<<"$object")"
+            fi
+            [[ "$type" == commit && "$sha" == "$EXPECTED_SHA" ]] || die "Existing tag has different identity"
+            gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false' | grep -qx true || die "Release not published as stable"
+          }
+          read_registry
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            verify_tag
+          else
+            [[ "$registry_state" == absent ]] || die "Registry version exists without corresponding tag"
+            check_head
+            # Explicit dispatch authorizes the tested current SHA, not the older failed merge.
+            gh release create "$tag" --target "$EXPECTED_SHA" --generate-notes
+            verify_tag
+          fi
+          if [[ "$registry_state" == absent ]]; then
+            check_head
+            verify_tag
+            # Refresh the full registry snapshot immediately before mutation.
+            # No distributed transaction is provided by npm or GitHub Actions.
+            read_registry
+            [[ "$registry_state" == absent ]] || die "Registry target appeared during recovery"
+            npm publish "./$artifact" --registry="$registry" --tag latest --ignore-scripts
+          else
+            [[ "$registry_state" == "$integrity" ]] || die "Existing registry artifact differs"
+          fi
+          verify_registry_publication
+          verify_tag
+          count="$(gh release view "$tag" --json assets | jq -er --arg file "$FILE" '[.assets[] | select(.name == $file)] | length')"
+          case "$count" in
+            0) check_head; gh release upload "$tag" "$artifact";;
+            1) ;;
+            *) die "Ambiguous release asset";;
+          esac
+          mkdir -p "$RUNNER_TEMP/recovered-asset"
+          gh release download "$tag" --pattern "$FILE" --dir "$RUNNER_TEMP/recovered-asset"
+          [[ "$(sha256sum "$RUNNER_TEMP/recovered-asset/$FILE" | cut -d' ' -f1)" == "$DIGEST" ]] || die "Published release asset differs"
+          check_head
+          verify_tag
+          verify_registry_publication
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")"
+          jq -e --arg sha "$merge_sha" --arg base "$DEFAULT_BRANCH" '
+            .merged == true and .merge_commit_sha == $sha and .base.ref == $base and
+            (.labels | any(.name == "autorelease: pending"))' <<<"$pr" >/dev/null || die "Pending PR changed"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" -f 'labels[]=autorelease: tagged' >/dev/null
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$number/labels/autorelease%3A%20pending"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$number/labels" |
+            jq -e 'any(.[]; .name == "autorelease: tagged") and (any(.[]; .name == "autorelease: pending") | not)' >/dev/null
+          echo "Recovery complete: $tag $EXPECTED_SHA $DIGEST"

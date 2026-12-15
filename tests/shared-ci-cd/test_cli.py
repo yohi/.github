@@ -50,8 +50,10 @@ class Adoption(unittest.TestCase):
         git(self.repo, "commit", "-m", "fixture workflow")
         return file
 
-    def test_catalog_matches_31_workflows_and_actual_contracts(self):
-        self.assertEqual(len(self.catalog), 31)
+    def test_catalog_matches_32_workflows_and_actual_contracts(self):
+        self.assertEqual(len(self.catalog), 32)
+        self.assertEqual(self.catalog["common-recover-pending-release"]["mode"], "manual")
+        self.assertEqual(self.catalog["common-recover-pending-release"]["permissions"]["packages"], "write")
         self.assertEqual(self.catalog["common-ci-node"]["inputs"]["commands"]["required"], True)
         self.assertEqual(self.catalog["common-deploy-bitbucket"]["secrets"], ["BITBUCKET_TOKEN"])
         self.assertEqual(self.catalog["common-deploy-pages"]["permissions"]["id-token"], "write")
@@ -100,6 +102,7 @@ class Adoption(unittest.TestCase):
     def test_reject_privileged_input_and_duplicate_checks(self):
         for job in (
             {"id": "bad", "workflow": "common-deploy-bitbucket"},
+            {"id": "bad", "workflow": "common-recover-pending-release"},
             {"id": "bad", "workflow": "common-semgrep"},
             {"id": "bad", "workflow": "common-ci-node", "inputs": {"commands": 1}},
             {"id": "bad", "workflow": "common-ci-node", "inputs": {"commands": "\x24{{ secrets.X }}"}},
