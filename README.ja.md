@@ -15,6 +15,7 @@
 | 固定SHAを更新する | [導入ガイドの更新・復帰手順](docs/shared-ci-cd-adoption.ja.md#update-and-rollback) |
 | Repositoryラベルを同期する | [ラベル同期](docs/repository-label-sync.md) |
 | ドキュメントを標準化する | [ドキュメントアーキテクチャ標準](docs/documentation-architecture.ja.md) |
+| Dot・AIエージェントでPRレビューする | [共通PRレビュー契約（英語正本・承認済みSHAで利用）](review/policy.md) |
 | 既存OCR連携を理解する | [Legacy OpenCodeReview](docs/open-code-review-setup.md) |
 
 ## このリポジトリの使い方
