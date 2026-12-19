@@ -13,6 +13,7 @@ Central GitHub configuration, reusable CI/CD workflows, and adoption tooling for
 | Update a pinned shared workflow | [Adoption guide](docs/shared-ci-cd-adoption.md#update-and-rollback) |
 | Synchronize repository labels | [Repository label sync](docs/repository-label-sync.md) |
 | Standardize project documentation | [Documentation Architecture Standard](docs/documentation-architecture.md) |
+| Review a PR with a Dot or AI agent | [Shared PR Review Governance (approved SHA opt-in)](review/policy.md) |
 | Understand the existing OCR integration | [Legacy OpenCodeReview](docs/open-code-review-setup.md) |
 
 ## How to use this repository
