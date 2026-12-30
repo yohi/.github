@@ -29,7 +29,7 @@ Phase 1〜5の31本の `common-*` Reusable Workflowを対象とします。[Work
 | common-snyk | Node package_file、SNYK_TOKEN、default-branch push 限定 | justice |
 | common-codeql | language、build_mode (none/autobuild を対象言語に応じて選択) | sibyl |
 | common-codecov | 同一 run の coverage-report artifact、report_file、CODECOV_TOKEN、default-branch push・信頼済みPRはopt-in | justice |
-| common-sonarcloud | Coverage import既定有効、静的解析のみも選択可、SONAR_TOKEN、default-branch push・信頼済みPRはopt-in | justice |
+| common-sonarcloud | Coverage import既定有効、静的解析のみも選択可、SONAR_TOKEN、default-branch push・信頼済みPRはopt-in、自動解析ベースの例外 | justice |
 
 Coverage は呼出側が生成し upload-artifact する。両 consumer は needs で同一runの生成 job の成功に依存させる。Coverage import時は sonar-project.properties に .common-coverage/<report_file> を対象言語の coverage path として設定する。Secrets は個別に渡し、secrets: inherit は使用しない。Fork PR への secret 供与なし。
 
@@ -37,9 +37,13 @@ Coverage は呼出側が生成し upload-artifact する。両 consumer は need
 
 CodecovはPatch/Project Coverage・未テスト行の分析主体、SonarCloudは信頼性・セキュリティ・保守性・重複等の静的解析主体。SonarへのCoverage情報連携は維持可能。同じCoverage指標を二重に必須化しない。既存のQuality Gate・Required ChecksはOwner承認なしに変更しない。Sonarの契約や既存GateでCoverage判定が必須なら、Sonarの判定を維持しCodecovをAdvisoryとする。[Codecov設定例](../templates/codecov.yml.example)はPatch 80%、Project低下なしを初期のinformational目標とし、自動でRequired化しない。サービスの契約・既存設定は導入前に確認する。
 
-既定は両方ともdefault-branch pushのみ。`enable_pull_request: true` はdefault branch宛の同一repo pull_request、PR作成者が人間かつOWNER/MEMBER/COLLABORATORの場合のみ許可する。Fork・bot作成PR・pull_request_targetは対象外。同一repoに書込可能な開発者を信頼境界に含むもので、隔離や独立承認ではない。OwnerがPRのWorkflow/ソース実行、Token、外部送信、サービス利用資格を承認した場合に限り有効化する。呼出側は合成Merge SHAではなくPR head SHAをcheckoutし、同一runのレポートと並べてsource-sha.txt（SHA+改行）を保存する。ConsumerはcheckoutとPRのSHA markerを検証するが、署名付き証拠ではない。[PR導入例](../templates/common-coverage-pr.yml)参照。Forkテストはsecretなしで維持し、意図的にskipするCheckを必須化しない。
+### SonarCloudの解析方式
 
-Sonarの`import_coverage: false` はArtifact取得・検証を省略する。呼出側のCoverage path設定を除去し、既存Gateが許容することを確認し、適切なbuild/解析前提jobの成功に依存させる。既定trueで従来契約を維持する。`wait_for_quality_gate: true` は明示的にGateを待機し、既定falseでは非同期の解析提出を維持する（プロジェクト設定で独自に待機することは可能）。Upload/Scan成功とQuality Gate/Coverage達成は別。正確なCommitのサービスCheckを確認し、欠落・skip・未計算はPASSとしない。Ruleset・サービス・Secret・Gate条件は自動変更しない。
+SonarCloudのAutomatic Analysis（`sonarqubecloud` GitHub App）を `yohi/*` リポジトリの基本方式とする。default branchへのpushおよびPRで、CI Workflowの手順・`sonar-project.properties`・`SONAR_TOKEN` なしに `SonarCloud Code Analysis` チェックが作成される。自動解析を利用するリポジトリには `common-sonarcloud` や `sonarqube-scan-action` を追加しない。両方式は排他であり、`sonar-project.properties` が存在するとSonarQube Cloudが自動解析を拒否し、両方を実行すると解析が重複してCI側が失敗する。`common-sonarcloud` は、Ownerが自動解析を無効化しCIベースのスキャン・Coverage取込・カスタムスキャナ設定を必要とする場合のみの明示的例外とする。自動解析はPRを既定で対象とするが、CI例外は信頼済み同一repo作成者による `enable_pull_request: true` が必要であり、方式変更でPRチェックの挙動が変わる。
+
+両coverage consumer（`common-codecov` と `common-sonarcloud`）の既定はdefault-branch pushのみ。`enable_pull_request: true` はdefault branch宛の同一repo pull_request、PR作成者が人間かつOWNER/MEMBER/COLLABORATORの場合のみ許可する。Fork・bot作成PR・pull_request_targetは対象外。同一repoに書込可能な開発者を信頼境界に含むもので、隔離や独立承認ではない。OwnerがPRのWorkflow/ソース実行、Token、外部送信、サービス利用資格を承認した場合に限り有効化する。呼出側は合成Merge SHAではなくPR head SHAをcheckoutし、同一runのレポートと並べてsource-sha.txt（SHA+改行）を保存する。ConsumerはcheckoutとPRのSHA markerを検証するが、署名付き証拠ではない。[PR導入例](../templates/common-coverage-pr.yml)参照。Forkテストはsecretなしで維持し、意図的にskipするCheckを必須化しない。
+
+`common-sonarcloud`（自動解析を無効化した場合）に限る：Sonarの`import_coverage: false` はArtifact取得・検証を省略する。呼出側のCoverage path設定を除去し、既存Gateが許容することを確認し、適切なbuild/解析前提jobの成功に依存させる。既定trueで従来契約を維持する。`wait_for_quality_gate: true` は明示的にGateを待機し、既定falseでは非同期の解析提出を維持する（プロジェクト設定で独自に待機することは可能）。Upload/Scan成功とQuality Gate/Coverage達成は別。正確なCommitのサービスCheckを確認し、欠落・skip・未計算はPASSとしない。Ruleset・サービス・Secret・Gate条件は自動変更しない。
 
 Codecov MCPは別途承認された場合のみ、既存レビューのread-only証拠としてPR head SHAのCoverage・未テスト行を取得する。欠落・古い結果をゼロCoverageやPASSとして扱わない。追加レビュー工程やMCP認証は本統合に必須ではない。
 

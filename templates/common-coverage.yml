@@ -2,6 +2,8 @@
 # That job must upload coverage-report with lcov.info, in this same run.
 # Replace REF with approved SHA. Configure sonar-project.properties.
 # Codecov owns coverage analysis; SonarCloud owns static analysis.
+# SonarCloud CI scan is an explicit exception to the Automatic Analysis baseline;
+# disable Automatic Analysis first (docs/common-ci-cd.md#sonarcloud-analysis-method).
 # Preserve existing required checks. See common-coverage-pr.yml for explicit PR opt-in.
 # For static-only Sonar, set import_coverage: false, remove coverage paths in
 # sonar-project.properties and use an independent caller-owned analysis prerequisite.
