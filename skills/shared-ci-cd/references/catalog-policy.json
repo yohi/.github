@@ -83,7 +83,7 @@
           "sonar-project.properties"
         ]
       ],
-      "note": "Static analysis authority; optional coverage import, trusted PR opt-in, project properties and explicit SONAR_TOKEN."
+      "note": "Exception to the Automatic Analysis baseline (docs/common-ci-cd.md); optional coverage import, trusted PR opt-in, project properties and explicit SONAR_TOKEN."
     },
     "common-release-please": {
       "phase": 3,
