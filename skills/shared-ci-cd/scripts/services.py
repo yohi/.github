@@ -414,10 +414,7 @@ def advanced_setup_state(workflows):
         return "ENABLED"
     run_commands = []
     for item in workflows:
-        try:
-            document = yaml.load(item.get("text", ""), Loader=WorkflowLoader)
-        except (yaml.YAMLError, UnicodeError, RecursionError):
-            return "UNKNOWN"
+        document = yaml.load(item.get("text", ""), Loader=WorkflowLoader)
         jobs = document.get("jobs", {}) if isinstance(document, dict) else {}
         for job in jobs.values() if isinstance(jobs, dict) else ():
             if isinstance(job, dict) and isinstance(job.get("steps"), list):
@@ -571,32 +568,44 @@ def inspect_github_apps(api, repository):
     target = f"{owner}/{repo}".casefold()
     result = {}
     known_slugs = {"codecov", "sonarqubecloud"}
+
+    def record_installation(slug, candidate):
+        current = result.get(slug)
+        candidate_state = candidate["state"]
+        current_state = current["state"] if current is not None else None
+        if (current is None or candidate_state == "ENABLED"
+                or (current_state != "ENABLED" and candidate_state == "UNKNOWN")):
+            result[slug] = candidate
+
     for installation in installations:
         if not isinstance(installation, dict) or installation.get("app_slug") not in known_slugs:
             continue
         slug = installation["app_slug"]
         installation_id = installation.get("id")
         if not isinstance(installation_id, int):
-            result[slug] = {"state": "UNKNOWN", "reason_code": "INSTALLATION_ID_UNAVAILABLE"}
+            record_installation(
+                slug, {"state": "UNKNOWN", "reason_code": "INSTALLATION_ID_UNAVAILABLE"}
+            )
             continue
         path = f"/user/installations/{installation_id}/repositories"
         try:
             repositories = paginated(api, path)
             names = [item.get("full_name", "").casefold() for item in repositories if isinstance(item, dict)]
-            result[slug] = {
-                "state": "ENABLED" if target in names else "NOT_CONFIGURED",
+            has_access = target in names
+            record_installation(slug, {
+                "state": "ENABLED" if has_access else "NOT_CONFIGURED",
                 "app_slug": slug,
                 "installation_id": installation_id,
                 "repository_selection": installation.get("repository_selection", "UNKNOWN"),
-                "target_repository_access": target in names,
-            }
+                "target_repository_access": has_access,
+            })
         except (APIError, Rejected, OSError, ValueError, TypeError) as error:
             status = error.status if isinstance(error, APIError) else "unknown"
-            result[slug] = {
+            record_installation(slug, {
                 "state": "UNKNOWN",
                 "reason_code": "INSTALLATION_REPOSITORIES_UNAVAILABLE",
                 "reason": f"Installation repository scope unavailable (HTTP {status}).",
-            }
+            })
     for slug in known_slugs:
         result.setdefault(slug, {
             "state": "UNKNOWN",

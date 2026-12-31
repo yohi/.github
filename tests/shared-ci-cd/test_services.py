@@ -978,6 +978,28 @@ class ServiceManagement(unittest.TestCase):
         self.assertEqual(result["services"]["codecov"]["state"], "ENABLED")
         self.assertEqual(result["services"]["sonarqubecloud"]["state"], "UNKNOWN")
 
+    def test_github_app_installations_aggregate_access_without_later_overwrite(self):
+        installations = [
+            {"id": 9, "app_slug": "codecov", "repository_selection": "selected"},
+            {"id": 10, "app_slug": "codecov", "repository_selection": "all"},
+        ]
+        for ordered_installations in (installations, list(reversed(installations))):
+            responses = {
+                "/user/installations?per_page=100&page=1": (
+                    {"installations": ordered_installations}, {}, 200
+                ),
+                "/user/installations/9/repositories?per_page=100&page=1": (
+                    {"repositories": [{"full_name": "yohi/example"}]}, {}, 200
+                ),
+                "/user/installations/10/repositories?per_page=100&page=1": (
+                    {"repositories": [{"full_name": "other/repository"}]}, {}, 200
+                ),
+            }
+            result = services.inspect_github_apps(FakeAPI(responses), "yohi/example")
+            self.assertEqual(result["state"], "ENABLED")
+            self.assertEqual(result["services"]["codecov"]["state"], "ENABLED")
+            self.assertEqual(result["services"]["codecov"]["installation_id"], 9)
+
     def test_inspection_keeps_auth_failure_unknown_and_partial(self):
         api = FakeAPI({
             "/repos/yohi/example": ({"id": 7, "full_name": "yohi/example", "default_branch": "main",
