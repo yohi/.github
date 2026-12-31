@@ -28,6 +28,12 @@ Use uv run --script scripts/cli.py from this skill directory, or the absolute pa
 
 See references/usage.md for exact CLI and example spec. See references/migration-policy.md for manual integrations and limitations. references/catalog-policy.json is a selection policy, not a substitute for the current workflow_call contract; the CLI extracts actual inputs, secrets names, permissions and outputs from the approved source commit.
 
+### Phase 2 online service management
+
+Use `uv run --script scripts/services.py` for one-repository service inspection, recommendations, approved CodeQL Default Setup plans and verification. This separate CLI uses existing `gh` authentication and official read APIs; external Codecov/SonarQube Cloud APIs require explicit `--service` or `--external` selection. For private repositories, confirm data-transfer policy before opting into those services. It does not change Secrets, Variables, App installations, workflows, required checks, contracts or billing. Only an explicitly digest-approved CodeQL plan can issue a remote write. Keep service setup state, workflow presence, analysis execution and Quality Gate results distinct. Treat unavailable evidence as `UNKNOWN`, and route manual actions to the Owner with a service-scoped guide. See references/service-management.md and references/service-policy.json.
+
+Do not pass GitHub, Codecov or SonarQube Cloud credentials in command arguments. The CLI never reads GitHub Secret values. Codecov and SonarQube Cloud API credentials, if needed for read-only inspection, must be configured locally through their documented secure mechanism; never ask the Owner to put them in chat.
+
 ## Finish
 
 Report applied files, source SHA, target HEAD/branch, checks actually executed, remaining HOLD/PRESERVE items, commit/PR status if separately approved, and stop. Treat failure, not run, and unknown as distinct. No external write or next task without Owner approval.

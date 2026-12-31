@@ -68,6 +68,8 @@ For the exact spec format and commands, follow the [CLI reference](../skills/sha
 
 The catalog covers 31 workflows; 17 standalone read-only callers are eligible for generation, 14 security/coverage/release/deploy workflows require manual integration. [Migration policy](../skills/shared-ci-cd/references/migration-policy.md) defines those boundaries. The generator does not decide whether replacing tests is semantically safe. Any unparseable existing committed workflow (including unsupported YAML merge keys) blocks all plan generation, even ADD. Keep that workflow unchanged; use an explicitly approved manual path, or correct its YAML separately if genuinely necessary. Do not disable the guard.
 
+For Phase 2 service-state inspection, optional recommendations, and an explicitly approved CodeQL Default Setup plan, use the separate online [`services.py` CLI](../skills/shared-ci-cd/references/service-management.md). It does not widen the offline workflow CLI or automatically install Apps, distribute secrets, change variables, import SonarQube Cloud projects, or edit caller workflows. Service registration and analysis state remain distinct from workflow presence.
+
 Apply only after Owner approval. Verify before staging/committing: the verifier expects the same target HEAD and precisely the planned unstaged/untracked file. Validate generated caller CI if separately authorized. Review existing required checks and rulesets; if their state is unknown, preserve existing checks. Commit/push/PR creation are separate permissions; no automatic merge, release or deployment.
 
 ## Update and rollback
