@@ -46,6 +46,16 @@ class Contracts(unittest.TestCase):
             for step in job.get("steps", []):
                 check_uses(step)
 
+    def test_trivy_severity_filter_applies_to_sarif_output(self):
+        # Without limit-severities-for-sarif, trivy-action drops `severity` for SARIF
+        # and fails on findings of every severity.
+        steps = yaml.safe_load(self.read("common-trivy"))["jobs"]["trivy"]["steps"]
+        scan = next(step["with"] for step in steps
+                    if step.get("uses", "").startswith("aquasecurity/trivy-action@"))
+        self.assertEqual(scan["format"], "sarif")
+        self.assertEqual(scan["severity"], "HIGH,CRITICAL")
+        self.assertIs(scan.get("limit-severities-for-sarif"), True)
+
     def test_uses_guard_checks_jobs_steps_and_quoted_refs(self):
         sha = "a" * 40
         for value in (f"actions/checkout@{sha}", f"'actions/checkout@{sha}'",
