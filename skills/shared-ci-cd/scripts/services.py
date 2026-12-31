@@ -1170,7 +1170,10 @@ def has_possible_codeql_requirement(snapshot):
     branch_checks = snapshot.get("branch_required_checks")
     if not isinstance(branch_checks, dict) or branch_checks.get("contexts") or branch_checks.get("checks"):
         return True
-    for ruleset in snapshot.get("rulesets", []):
+    rulesets = snapshot.get("rulesets", [])
+    if not isinstance(rulesets, list):
+        return True
+    for ruleset in rulesets:
         if ruleset.get("enforcement") != "active":
             continue
         for rule in ruleset.get("rules", []):

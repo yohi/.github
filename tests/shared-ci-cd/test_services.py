@@ -391,6 +391,14 @@ class ServiceManagement(unittest.TestCase):
         self.assertEqual(snapshot["state"], "UNKNOWN")
         self.assertIsNone(snapshot["rulesets"])
 
+    def test_unknown_rulesets_are_treated_as_possible_codeql_requirement(self):
+        snapshot = {
+            "branch_required_checks": {"contexts": [], "checks": []},
+            "rulesets": None,
+        }
+
+        self.assertTrue(services.has_possible_codeql_requirement(snapshot))
+
     def test_codeql_disable_is_blocked_when_required_checks_might_depend_on_codeql(self):
         repository = {"id": 7, "full_name": "yohi/example", "owner": "yohi", "visibility": "public"}
         snapshot = {"state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
