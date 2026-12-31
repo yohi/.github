@@ -211,12 +211,14 @@ def paginated(api, path):
 def workflow_inventory(api, owner, repo, default_branch):
     path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/contents/.github/workflows?ref={quote(default_branch, safe='')}"
     try:
-        entries = paginated(api, path)
+        entries, _, _ = api.request(path)
     except APIError as error:
         if error.status == 404:
             raise Rejected("Workflow inventory is unavailable (HTTP 404)") from None
         raise
     require(isinstance(entries, list), "Workflow directory response is invalid")
+    require(len(entries) < 1000,
+            "Workflow directory may be truncated at 1000 entries; complete inventory is unknown")
     found = []
     for entry in entries:
         if not isinstance(entry, dict):
@@ -254,6 +256,31 @@ def workflow_state(service, workflows):
         "configuration": "UNKNOWN" if references else "NOT_CONFIGURED",
         "reason_code": "WORKFLOW_PRESENT_CONFIGURATION_UNVERIFIED" if references else "WORKFLOW_NOT_FOUND",
     }
+
+
+def workflow_option_enabled(text, markers, option):
+    document = yaml.load(text, Loader=WorkflowLoader)
+    jobs = document.get("jobs", {}) if isinstance(document, dict) else {}
+    for job in jobs.values() if isinstance(jobs, dict) else ():
+        if not isinstance(job, dict):
+            continue
+        job_reference = job.get("uses")
+        if isinstance(job_reference, str) and any(marker in job_reference for marker in markers):
+            settings = job.get("with")
+            if isinstance(settings, dict) and settings.get(option) is True:
+                return True
+        steps = job.get("steps", [])
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            reference = step.get("uses")
+            settings = step.get("with")
+            if (isinstance(reference, str) and any(marker in reference for marker in markers)
+                    and isinstance(settings, dict) and settings.get(option) is True):
+                return True
+    return False
 
 
 def manual_guide(repository, service, state, reason_code, reason, configuration_url,
@@ -308,7 +335,7 @@ def _read_public_json(host, path, token, *, limit=2_000_000):
         raise Rejected("Official service API request failed or returned invalid JSON") from None
 
 
-def sonar_manual_guide(repository, sonar):
+def sonar_manual_guide(repository, sonar, host="sonarcloud.io"):
     status = sonar.get("configuration", "UNKNOWN")
     if status == "ENABLED" and sonar.get("analysis") in ("ENABLED", "PENDING"):
         return None
@@ -318,7 +345,7 @@ def sonar_manual_guide(repository, sonar):
         reason_code = sonar.get("reason_code", "FREE_TIER_LIMIT")
         reason = sonar.get("reason", "The available plan or permissions do not allow this operation.")
         steps = ["Review the account plan and repository eligibility in SonarQube Cloud."]
-        url = "https://sonarcloud.io/"
+        url = f"https://{host}/"
         impact = ["SonarQube Cloud analysis remains unavailable; independent services can continue."]
     elif status == "NOT_CONFIGURED":
         reason_code = "PROJECT_NOT_IMPORTED"
@@ -330,7 +357,7 @@ def sonar_manual_guide(repository, sonar):
             f"Select {repository}.",
             "Complete the import and confirm Automatic Analysis when supported.",
         ]
-        url = "https://sonarcloud.io/"
+        url = f"https://{host}/"
         impact = ["SonarQube Cloud analysis is not yet available; independent services are unaffected."]
     elif status == "ENABLED":
         reason_code = "ANALYSIS_METHOD_UNKNOWN"
@@ -340,7 +367,7 @@ def sonar_manual_guide(repository, sonar):
             "Review the GitHub repository binding and the Analysis Method for this project.",
             "Keep Automatic Analysis as the baseline unless the Owner explicitly approved the CI-based exception.",
         ]
-        url = "https://sonarcloud.io/"
+        url = f"https://{host}/"
         impact = ["Project registration is confirmed; analysis availability is unknown."]
     elif sonar.get("reason_code") in ("PROJECT_BINDING_UNKNOWN", "AMBIGUOUS_PROJECT_MATCH"):
         reason_code = sonar["reason_code"]
@@ -353,13 +380,13 @@ def sonar_manual_guide(repository, sonar):
             f"Confirm the project's GitHub repository binding is exactly {repository}.",
             "Review the Analysis Method and keep Automatic Analysis as the baseline unless the Owner approved the CI-based exception.",
         ]
-        url = "https://sonarcloud.io/"
+        url = f"https://{host}/"
         impact = ["Project registration and analysis availability remain unconfirmed."]
     elif sonar.get("reason_code") == "APP_ACCESS_UNKNOWN":
         reason_code = "APP_ACCESS_UNKNOWN"
         reason = "The available API evidence cannot confirm the GitHub App repository grant."
         steps = ["Review the installed SonarQube Cloud GitHub App and its selected repository access."]
-        url = "https://github.com/settings/installations"
+        url = f"https://{host}/"
         impact = ["SonarQube Cloud synchronization may be unavailable; independent services are unaffected."]
     elif sonar.get("reason_code") == "AUTH_REQUIRED":
         reason_code = "AUTH_REQUIRED"
@@ -369,17 +396,17 @@ def sonar_manual_guide(repository, sonar):
             "Set SONARCLOUD_API_TOKEN in the local shell environment; do not paste it into chat or a repository.",
             f"Run the verification command for {repository}.",
         ]
-        url = "https://sonarcloud.io/account/security/"
+        url = f"https://{host}/account/security/"
         impact = ["SonarQube Cloud API state remains unknown; no workflow or other service is blocked."]
     else:
         reason_code = sonar.get("reason_code", "STATE_UNKNOWN")
         reason = sonar.get("reason", "The current project state could not be confirmed.")
         steps = ["Open SonarQube Cloud and inspect the organization and project settings for this repository."]
-        url = "https://sonarcloud.io/"
+        url = f"https://{host}/"
         impact = ["Only SonarQube Cloud status is unknown; independent services can continue."]
     return manual_guide(
         repository, "sonarcloud", "MANUAL_REQUIRED", reason_code, reason, url, steps, impact,
-        "https://docs.sonarsource.com/sonarqube-cloud/",
+        f"https://{host}/",
     )
 
 
@@ -650,7 +677,8 @@ def inspect_repository(repository, api, env=None, *, external_services=(),
             name: {"configuration": "UNKNOWN", "reason_code": meta_error["reason_code"],
                    "reason": meta_error["reason"]} for name in SERVICE_NAMES
         }, "errors": [meta_error]}
-    require(isinstance(metadata, dict) and metadata.get("full_name") == repository,
+    require(isinstance(metadata, dict) and isinstance(metadata.get("full_name"), str) and
+            metadata["full_name"].casefold() == repository.casefold(),
             "GitHub returned an unexpected repository identity")
     default_branch = metadata.get("default_branch")
     require(isinstance(default_branch, str) and default_branch, "Default branch is not available")
@@ -665,19 +693,19 @@ def inspect_repository(repository, api, env=None, *, external_services=(),
     results = {}
     for name in ("semgrep", "trivy", "snyk", "codeql", "codecov"):
         result = workflow_state(name, workflow_files)
-        result["execution"] = {"state": "NOT_RUN"}
+        result["execution"] = {
+            "state": "UNKNOWN" if result["workflow"] == "ENABLED" else "NOT_RUN"
+        }
         result["quality_gate"] = {"state": "NOT_APPLICABLE"}
         if name in ("semgrep", "trivy"):
             result["sarif_upload_eligibility"] = (
                 "ENABLED" if metadata.get("visibility") == "public" else "UNKNOWN"
             )
-            result["sarif_upload"] = (
-                "ENABLED" if any(
-                    re.search(r"(?m)^\s*upload_sarif\s*:\s*true\s*(?:#.*)?$", item["text"], re.IGNORECASE)
-                    for item in workflow_files
-                    if workflow_state(name, [item])["workflow"] == "ENABLED"
-                ) else "DISABLED"
-            )
+            markers = read_policy()["services"][name].get("workflow_markers", [])
+            result["sarif_upload"] = "ENABLED" if any(
+                workflow_option_enabled(item["text"], markers, "upload_sarif")
+                for item in workflow_files
+            ) else "DISABLED"
         results[name] = result
     results["snyk"]["secret"] = _secret_presence(api, owner, repo, "SNYK_TOKEN")
     if results["snyk"]["secret"].get("repository_level") == "NOT_CONFIGURED" and results["snyk"]["workflow"] == "ENABLED":
@@ -715,8 +743,9 @@ def inspect_repository(repository, api, env=None, *, external_services=(),
             "verified_action_sha": read_policy()["services"]["codecov"]["oidc"]["verified_action_sha"],
             "implementation": "HOLD_CALLER_PERMISSION",
             "workflow_opt_in": "ENABLED" if any(
-                re.search(r"(?m)^\s*use_oidc\s*:\s*true\s*(?:#.*)?$", item["text"], re.IGNORECASE)
-                and any("codecov/codecov-action@" in ref for ref in workflow_uses(item["text"]))
+                workflow_option_enabled(
+                    item["text"], read_policy()["services"]["codecov"]["workflow_markers"], "use_oidc"
+                )
                 for item in workflow_files
             ) else "DISABLED",
             "pinned_action": next((
@@ -938,14 +967,16 @@ def codeql_analysis_state(api, owner, repo, default_branch):
 def _inspect_sonar(repository, env):
     # Avoid asserting App/project state without a confirmed public response.
     key = "SONARCLOUD_API_TOKEN"
+    host = env.get("SONARCLOUD_API_HOST", "sonarcloud.io")
+    require(host in ("sonarcloud.io", "sonarqube.us", "sonarqube.au"),
+            "Unapproved SonarQube Cloud host")
     if not env.get(key):
         result = {"configuration": "UNKNOWN", "reason_code": "AUTH_REQUIRED",
                   "reason": f"Set {key} in the local environment to enable read-only API inspection.",
                   "authentication": "NOT_CONFIGURED"}
-        return {**result, "manual_guide": sonar_manual_guide(repository, result)}
+        return {**result, "manual_guide": sonar_manual_guide(repository, result, host)}
     try:
         _, repo_name = parse_repository(repository)
-        host = env.get("SONARCLOUD_API_HOST", "sonarcloud.io")
         data = _read_public_json(
             host, "/api/projects/search?q=" + quote(repo_name, safe=""), env[key]
         )
@@ -972,7 +1003,8 @@ def _inspect_sonar(repository, env):
     except Rejected:
         result = {"configuration": "UNKNOWN", "reason_code": "API_UNAVAILABLE",
                   "reason": "SonarQube Cloud project state could not be confirmed."}
-    return {**result, "authentication": "CONFIGURED", "manual_guide": sonar_manual_guide(repository, result)}
+    return {**result, "authentication": "CONFIGURED",
+            "manual_guide": sonar_manual_guide(repository, result, host)}
 
 
 def _inspect_codecov(repository, env):
@@ -1074,12 +1106,13 @@ def select_service(inspection, service):
     if service is None:
         return inspection
     require(service in SERVICE_NAMES, "Unknown service")
+    selected = inspection.get("services", {}).get(service, {"configuration": "UNKNOWN"})
     return {
         "repository": inspection["repository"],
         "repository_id": inspection.get("repository_id"),
         "visibility": inspection.get("visibility", "UNKNOWN"),
-        "status": inspection.get("status", "PARTIAL"),
-        "services": {service: inspection.get("services", {}).get(service, {"configuration": "UNKNOWN"})},
+        "status": service_verification_status(selected),
+        "services": {service: selected},
         "errors": inspection.get("errors", []),
     }
 
@@ -1087,7 +1120,8 @@ def select_service(inspection, service):
 def codeql_plan(repository, api, target):
     owner, repo = parse_repository(repository)
     metadata = gh_api_json(api, f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}")
-    require(isinstance(metadata, dict) and metadata.get("full_name") == repository,
+    require(isinstance(metadata, dict) and isinstance(metadata.get("full_name"), str) and
+            metadata["full_name"].casefold() == repository.casefold(),
             "GitHub returned an unexpected repository identity")
     workflow_files, _ = workflow_inventory(api, owner, repo, metadata["default_branch"])
     current, _, status = api.request(
@@ -1226,12 +1260,17 @@ def current_codeql_state(body, api):
 def apply_codeql_plan(plan, approval, api, now=None, expected_repository=None, clock=None):
     require(isinstance(plan, dict) and set(plan) == {"body", "digest"}, "Invalid CodeQL plan")
     body = plan["body"]
+    require(isinstance(body, dict), "Invalid CodeQL plan body")
+    repo_identity = body.get("repository")
+    require(isinstance(repo_identity, dict), "Invalid plan repository")
     require(plan["digest"] == plan_digest(body), "Plan digest mismatch")
     require(approval == plan["digest"], "Explicit approved plan digest required")
     require(body.get("schema_version") == 1 and body.get("service") == "codeql",
             "Unsupported service plan")
     if expected_repository is not None:
-        require(body.get("repository", {}).get("full_name") == expected_repository,
+        full_name = repo_identity.get("full_name")
+        require(isinstance(full_name, str) and isinstance(expected_repository, str) and
+                full_name.casefold() == expected_repository.casefold(),
                 "Plan repository does not match --repo")
     require(body.get("target") in ("configured", "not-configured") and
             body.get("payload") == ({"state": "configured", "query_suite": "default"}
@@ -1355,6 +1394,14 @@ def human_output(result):
             guide = value.get("manual_guide")
             if isinstance(guide, dict):
                 lines.extend(guide_lines(guide))
+        github_app = result["services"].get("github_app")
+        app_services = github_app.get("services") if isinstance(github_app, dict) else None
+        if isinstance(app_services, dict):
+            for name, value in app_services.items():
+                guide = value.get("manual_guide") if isinstance(value, dict) else None
+                if isinstance(guide, dict):
+                    lines.append(f"\nService: {name}")
+                    lines.extend(guide_lines(guide))
     elif "service" in result and isinstance(result.get("result"), dict):
         value = result["result"]
         lines.extend([

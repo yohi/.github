@@ -119,7 +119,7 @@ class ServiceManagement(unittest.TestCase):
 
     def test_empty_workflow_inventory_is_unknown_for_external_codeql(self):
         api = FakeAPI({
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 ([{"type": "file", "name": "README.md",
                    "path": ".github/workflows/README.md"}], {}, 200),
         })
@@ -127,6 +127,16 @@ class ServiceManagement(unittest.TestCase):
         self.assertEqual(inventory_state, "NOT_CONFIGURED")
         self.assertEqual(workflows, [])
         self.assertEqual(services.advanced_setup_state(workflows), "UNKNOWN")
+        self.assertEqual(len(api.calls), 1)
+
+    def test_workflow_inventory_rejects_truncated_directory_at_1000_entries(self):
+        entries = [{"type": "file", "name": f"{index}.yml",
+                    "path": f".github/workflows/{index}.yml"} for index in range(1000)]
+        api = FakeAPI({
+            "/repos/yohi/example/contents/.github/workflows?ref=main": (entries, {}, 200),
+        })
+        with self.assertRaisesRegex(services.Rejected, "(?i)(complete|1000|tree)"):
+            services.workflow_inventory(api, "yohi", "example", "main")
 
     def test_codeql_plan_holds_remote_mutations_even_with_no_local_workflow(self):
         plan = services.create_codeql_plan(
@@ -146,7 +156,7 @@ class ServiceManagement(unittest.TestCase):
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 ([{"type": "file", "name": "README.md",
                    "path": ".github/workflows/README.md"}], {}, 200),
             "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
@@ -192,7 +202,7 @@ class ServiceManagement(unittest.TestCase):
 
     def test_workflow_inventory_rejects_unparseable_workflow(self):
         api = FakeAPI({
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 ([{"type": "file", "name": "codeql.yml",
                    "path": ".github/workflows/codeql.yml"}], {}, 200),
             "/repos/yohi/example/contents/.github/workflows/codeql.yml?ref=main":
@@ -219,7 +229,7 @@ class ServiceManagement(unittest.TestCase):
 
     def test_workflow_inventory_404_does_not_prove_advanced_setup_absent(self):
         api = FakeAPI({
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 services.APIError(404),
         })
         with self.assertRaisesRegex(services.Rejected, "(?i)workflow"):
@@ -230,7 +240,7 @@ class ServiceManagement(unittest.TestCase):
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 services.APIError(403),
         })
         with self.assertRaises(services.APIError):
@@ -248,7 +258,7 @@ class ServiceManagement(unittest.TestCase):
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
             "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 services.APIError(403),
         })
         with self.assertRaisesRegex(services.Rejected, "blocked"):
@@ -270,7 +280,7 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example": (repository, {}, 200),
             "/repos/yohi/example/code-scanning/default-setup":
                 ({"state": "not-configured"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 ([{"type": "file", "name": "ci.yml", "path": ".github/workflows/ci.yml"}], {}, 200),
             "/repos/yohi/example/contents/.github/workflows/ci.yml?ref=main":
                 ({"encoding": "base64", "content": content}, {}, 200),
@@ -284,7 +294,7 @@ class ServiceManagement(unittest.TestCase):
                       "visibility": "public", "owner": {"type": "Organization"}}
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 services.APIError(403),
             "/repos/yohi/example/actions/secrets?per_page=100&page=1": ({"secrets": []}, {}, 200),
             "/repos/yohi/example/actions/variables?per_page=100&page=1": ({"variables": []}, {}, 200),
@@ -306,6 +316,56 @@ class ServiceManagement(unittest.TestCase):
         self.assertEqual(result["services"]["semgrep"]["sarif_upload"], "UNKNOWN")
         self.assertEqual(result["services"]["trivy"]["sarif_upload"], "UNKNOWN")
         self.assertEqual(result["services"]["codecov"]["oidc"]["workflow_opt_in"], "UNKNOWN")
+
+    def test_selected_inspection_status_ignores_unselected_service_unknown(self):
+        inspection = {"repository": "yohi/example", "status": "PARTIAL",
+                      "services": {
+                          "semgrep": {"configuration": "NOT_CONFIGURED", "workflow": "DISABLED"},
+                          "sonarcloud": {"configuration": "UNKNOWN"},
+                      }}
+        result = services.select_service(inspection, "semgrep")
+        self.assertEqual(result["status"], "COMPLETE")
+
+    def test_workflow_option_must_be_in_target_job_or_step_with_mapping(self):
+        markers = ["semgrep/semgrep-action"]
+        valid = """jobs:
+  scan:
+    steps:
+      - uses: semgrep/semgrep-action@v1
+        with:
+          upload_sarif: true
+"""
+        unrelated_job = """jobs:
+  scan:
+    steps:
+      - uses: semgrep/semgrep-action@v1
+  other:
+    steps:
+      - uses: example/action@v1
+        with:
+          upload_sarif: true
+"""
+        run_example = """jobs:
+  scan:
+    steps:
+      - uses: semgrep/semgrep-action@v1
+        run: "with: upload_sarif: true"
+"""
+        self.assertTrue(services.workflow_option_enabled(valid, markers, "upload_sarif"))
+        self.assertFalse(services.workflow_option_enabled(unrelated_job, markers, "upload_sarif"))
+        self.assertFalse(services.workflow_option_enabled(run_example, markers, "upload_sarif"))
+
+    def test_human_output_includes_github_app_service_manual_guides(self):
+        guide = {"status": "MANUAL_REQUIRED", "reason": "Check app access.",
+                 "configuration_url": "https://github.com/settings/installations",
+                 "steps": ["Review repository access."], "verification_command": "verify",
+                 "impact": ["Service may be unavailable."]}
+        rendered = services.human_output({"repository": "yohi/example", "status": "PARTIAL",
+                                          "services": {"github_app": {"services": {
+                                              "sonarqubecloud": {"state": "UNKNOWN",
+                                                                 "manual_guide": guide}}}}})
+        self.assertIn("Service: sonarqubecloud", rendered)
+        self.assertIn("Review repository access.", rendered)
 
     def test_ruleset_snapshot_preserves_full_rules_and_conditions(self):
         ruleset = {
@@ -479,7 +539,7 @@ class ServiceManagement(unittest.TestCase):
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
             "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1": ([], {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main": ([], {}, 200),
             "/repos/yohi/example/branches/main/protection/required_status_checks":
                 ({"contexts": [], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
@@ -525,7 +585,7 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example": (repository, {}, 200),
             "/repos/yohi/example/code-scanning/default-setup":
                 ({"state": "configured", "query_suite": "default"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 ([], {}, 200),
             "/repos/yohi/example/branches/main/protection/required_status_checks":
                 ({"contexts": ["CodeQL"], "checks": []}, {}, 200),
@@ -572,7 +632,7 @@ class ServiceManagement(unittest.TestCase):
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
             "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1": ([], {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main": ([], {}, 200),
             "/repos/yohi/example/branches/main/protection/required_status_checks":
                 ({"contexts": [], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1": ([], {}, 200),
@@ -735,7 +795,7 @@ class ServiceManagement(unittest.TestCase):
                       "visibility": "public", "owner": {"type": "Organization"}}
         api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+            "/repos/yohi/example/contents/.github/workflows?ref=main":
                 services.APIError(403),
             "/repos/yohi/example/actions/secrets?per_page=100&page=1": ({"secrets": []}, {}, 200),
             "/repos/yohi/example/actions/variables?per_page=100&page=1": ({"variables": []}, {}, 200),
@@ -747,6 +807,30 @@ class ServiceManagement(unittest.TestCase):
         codecov = result["services"]["codecov"]
         self.assertEqual(codecov["workflow"], "UNKNOWN")
         self.assertEqual(codecov["execution"]["state"], "UNKNOWN")
+
+    def test_present_workflow_execution_starts_unknown_until_history_is_checked(self):
+        repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
+                      "visibility": "public", "owner": {"type": "Organization"}}
+        workflow = {
+            "path": ".github/workflows/security.yml",
+            "text": "jobs:\n  scan:\n    steps:\n"
+                    "      - uses: semgrep/semgrep-action@v1\n",
+        }
+        api = FakeAPI({
+            "/repos/yohi/example": (repository, {}, 200),
+            "/repos/yohi/example/contents/codecov.yml?ref=main": services.APIError(404),
+        })
+        with patch.object(services, "workflow_inventory", return_value=([workflow], "ENABLED")), \
+                patch.object(services, "_secret_presence", return_value={"state": "UNKNOWN"}), \
+                patch.object(services, "inspect_github_apps", return_value={"services": {}}), \
+                patch.object(services, "list_secret_names", return_value=[]), \
+                patch.object(services, "list_variables", return_value=[]), \
+                patch.object(services, "_inspect_codeql", return_value={"configuration": "UNKNOWN"}), \
+                patch.object(services, "_inspect_sonar", return_value={"configuration": "UNKNOWN"}), \
+                patch.object(services, "_inspect_codecov", return_value={"configuration": "UNKNOWN"}):
+            result = services.inspect_repository("yohi/example", api, env={})
+        self.assertEqual(result["services"]["semgrep"]["workflow"], "ENABLED")
+        self.assertEqual(result["services"]["semgrep"]["execution"]["state"], "UNKNOWN")
 
     def test_verify_partial_status_returns_nonzero_cli_exit(self):
         result = {"repository": "yohi/example", "service": "codeql", "status": "PARTIAL",
@@ -816,6 +900,23 @@ class ServiceManagement(unittest.TestCase):
         self.assertIn("binding", guide["steps"][1].lower())
         self.assertIn("analysis method", guide["steps"][2].lower())
         self.assertIn("--service sonarcloud", guide["verification_command"])
+
+    def test_sonar_manual_guide_uses_selected_regional_host(self):
+        guide = services.sonar_manual_guide(
+            "yohi/example", {"configuration": "UNKNOWN", "reason_code": "API_UNAVAILABLE"},
+            host="sonarqube.us",
+        )
+        self.assertTrue(guide["configuration_url"].startswith("https://sonarqube.us/"))
+        self.assertTrue(guide["documentation_url"].startswith("https://sonarqube.us/"))
+
+    def test_sonar_inspection_uses_host_for_guides_with_or_without_token(self):
+        for env in ({"SONARCLOUD_API_HOST": "sonarqube.us"},
+                    {"SONARCLOUD_API_HOST": "sonarqube.us", "SONARCLOUD_API_TOKEN": "test-token"}):
+            with self.subTest(token=bool(env.get("SONARCLOUD_API_TOKEN"))), \
+                    patch.object(services, "_read_public_json", return_value={"components": []}):
+                result = services._inspect_sonar("yohi/example", env)
+            self.assertTrue(result["manual_guide"]["configuration_url"].startswith(
+                "https://sonarqube.us/"))
 
     def test_sonar_ambiguous_project_guide_still_checks_binding_and_method(self):
         guide = services.sonar_manual_guide(
@@ -1021,7 +1122,7 @@ class ServiceManagement(unittest.TestCase):
         api = FakeAPI({
             "/repos/yohi/example": ({"id": 7, "full_name": "yohi/example", "default_branch": "main",
                                      "visibility": "public", "owner": {"type": "Organization"}}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1": services.APIError(403),
+            "/repos/yohi/example/contents/.github/workflows?ref=main": services.APIError(403),
             "/repos/yohi/example/actions/secrets?per_page=100&page=1": services.APIError(403),
             "/repos/yohi/example/actions/variables?per_page=100&page=1": services.APIError(403),
             "/repos/yohi/example/code-scanning/default-setup": services.APIError(404),
@@ -1039,7 +1140,7 @@ class ServiceManagement(unittest.TestCase):
                 "visibility": "public", "owner": {"type": "Organization"}}
         api = FakeAPI({
             "/repos/yohi/example": (repo, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1": ([], {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main": ([], {}, 200),
             "/repos/yohi/example/actions/secrets?per_page=100&page=1": ({"secrets": []}, {}, 200),
             "/repos/yohi/example/actions/variables?per_page=100&page=1": ({"variables": []}, {}, 200),
             "/repos/yohi/example/contents/codecov.yml?ref=main": services.APIError(404),
@@ -1058,7 +1159,7 @@ class ServiceManagement(unittest.TestCase):
                 "visibility": "private", "owner": {"type": "Organization"}}
         api = FakeAPI({
             "/repos/yohi/example": (repo, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1": ([], {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main": ([], {}, 200),
             "/repos/yohi/example/actions/secrets?per_page=100&page=1": ({"secrets": []}, {}, 200),
             "/repos/yohi/example/actions/variables?per_page=100&page=1": ({"variables": []}, {}, 200),
             "/repos/yohi/example/contents/codecov.yml?ref=main": services.APIError(404),
@@ -1138,6 +1239,61 @@ class ServiceManagement(unittest.TestCase):
             )
         self.assertFalse(api.calls)
 
+    def test_repository_identity_and_apply_repo_comparison_are_case_insensitive(self):
+        metadata = {"full_name": "Yohi/Example", "default_branch": "main",
+                    "visibility": "public", "id": 7, "owner": {"login": "Yohi"}}
+        plan = services.create_codeql_plan(
+            {"id": 7, "full_name": "Yohi/Example", "owner": "Yohi", "visibility": "public"},
+            {"state": "configured", "query_suite": "default"}, "configured", False, "ENABLED",
+            now=1_800_000_000,
+        )
+        result = services.apply_codeql_plan(
+            plan, plan["digest"],
+            FakeAPI({"/repos/Yohi/Example": (metadata, {}, 200),
+                     "/repos/Yohi/Example/code-scanning/default-setup":
+                         ({"state": "configured", "query_suite": "default"}, {}, 200)}),
+            now=1_800_000_001, expected_repository="yohi/example",
+        )
+        self.assertEqual(result["result"], "NO_CHANGE")
+
+    def test_repository_identity_check_accepts_case_only_difference(self):
+        metadata = {"full_name": "Yohi/Example", "default_branch": "main",
+                    "visibility": "public", "id": 7, "owner": {"login": "Yohi"}}
+        with patch.object(services, "gh_api_json", return_value=metadata), \
+                patch.object(services, "workflow_inventory", return_value=([], "NOT_CONFIGURED")), \
+                patch.object(services, "_secret_presence", return_value={"state": "UNKNOWN"}), \
+                patch.object(services, "inspect_github_apps", return_value={"services": {}}), \
+                patch.object(services, "list_secret_names", return_value=[]), \
+                patch.object(services, "list_variables", return_value=[]), \
+                patch.object(services, "_inspect_codeql", return_value={"configuration": "UNKNOWN"}), \
+                patch.object(services, "_inspect_sonar", return_value={"configuration": "UNKNOWN"}), \
+                patch.object(services, "_inspect_codecov", return_value={"configuration": "UNKNOWN"}):
+            result = services.inspect_repository("yohi/example", FakeAPI({
+                "/repos/yohi/example/contents/codecov.yml?ref=main": services.APIError(404),
+            }), env={})
+        self.assertEqual(result["repository"], "yohi/example")
+
+    def test_codeql_plan_accepts_case_only_repository_name_difference(self):
+        metadata = {"full_name": "Yohi/Example", "default_branch": "main",
+                    "visibility": "public", "id": 7, "owner": {"login": "Yohi"}}
+        with patch.object(services, "gh_api_json", return_value=metadata), \
+                patch.object(services, "workflow_inventory", return_value=([], "NOT_CONFIGURED")), \
+                patch.object(services, "read_required_checks_snapshot", return_value={"state": "UNKNOWN"}), \
+                patch.object(services, "create_codeql_plan", return_value={"operation": "BLOCKED"}) as create:
+            result = services.codeql_plan("yohi/example", FakeAPI({
+                "/repos/yohi/example/code-scanning/default-setup":
+                    ({"state": "not-configured"}, {}, 200),
+            }), "configured")
+        self.assertEqual(result, {"operation": "BLOCKED"})
+        self.assertEqual(create.call_args.args[0]["full_name"], "Yohi/Example")
+
+    def test_apply_rejects_non_mapping_plan_body_and_repository(self):
+        for body in ([], {"repository": []}):
+            plan = {"body": body, "digest": services.plan_digest(body)}
+            with self.subTest(body=body), self.assertRaises(services.Rejected):
+                services.apply_codeql_plan(plan, plan["digest"], FakeAPI({}), now=1_800_000_001,
+                                           expected_repository="yohi/example")
+
     def test_codeql_apply_rejects_expired_and_identity_changed_plans(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
@@ -1194,7 +1350,7 @@ class ServiceManagement(unittest.TestCase):
             "yohi/example", {"configuration": "UNKNOWN", "reason_code": "API_UNAVAILABLE"}
         )
         self.assertEqual(result["configuration_url"], "https://sonarcloud.io/")
-        self.assertEqual(result["documentation_url"], "https://docs.sonarsource.com/sonarqube-cloud/")
+        self.assertEqual(result["documentation_url"], "https://sonarcloud.io/")
         self.assertNotIn("project_key", result)
 
     def test_sonar_name_candidate_does_not_prove_repository_binding(self):
