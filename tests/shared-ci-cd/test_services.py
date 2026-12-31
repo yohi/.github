@@ -297,6 +297,15 @@ class ServiceManagement(unittest.TestCase):
         })
         result = services.inspect_repository("yohi/example", api, env={})
         self.assertEqual(result["services"]["codeql"]["advanced_setup"], "UNKNOWN")
+        for name in ("semgrep", "trivy", "snyk", "codecov"):
+            with self.subTest(service=name):
+                service = result["services"][name]
+                self.assertEqual(service["workflow"], "UNKNOWN")
+                self.assertEqual(service["configuration"], "UNKNOWN")
+                self.assertEqual(service["reason_code"], "WORKFLOW_INVENTORY_UNAVAILABLE")
+        self.assertEqual(result["services"]["semgrep"]["sarif_upload"], "UNKNOWN")
+        self.assertEqual(result["services"]["trivy"]["sarif_upload"], "UNKNOWN")
+        self.assertEqual(result["services"]["codecov"]["oidc"]["workflow_opt_in"], "UNKNOWN")
 
     def test_ruleset_snapshot_preserves_full_rules_and_conditions(self):
         ruleset = {
@@ -1193,7 +1202,7 @@ class ServiceManagement(unittest.TestCase):
             "components": [{"name": "example", "key": "org_example"}],
         }) as search:
             result = services._inspect_sonar(
-                "yohi/example", {"SONARCLOUD_API_TOKEN": "local-secret"}, workflows=[]
+                "yohi/example", {"SONARCLOUD_API_TOKEN": "local-secret"}
             )
         self.assertEqual(result["configuration"], "UNKNOWN")
         self.assertEqual(result["reason_code"], "PROJECT_BINDING_UNKNOWN")
@@ -1204,7 +1213,7 @@ class ServiceManagement(unittest.TestCase):
     def test_sonar_project_search_miss_is_unknown_not_not_configured(self):
         with patch.object(services, "_read_public_json", return_value={"components": []}):
             result = services._inspect_sonar(
-                "yohi/example", {"SONARCLOUD_API_TOKEN": "local-secret"}, workflows=[]
+                "yohi/example", {"SONARCLOUD_API_TOKEN": "local-secret"}
             )
         self.assertEqual(result["configuration"], "UNKNOWN")
         self.assertEqual(result["reason_code"], "PROJECT_BINDING_UNKNOWN")

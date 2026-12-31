@@ -768,7 +768,7 @@ def inspect_repository(repository, api, env=None, *, external_services=(),
          "reason_code": "PRIVATE_DATA_POLICY_APPROVAL_REQUIRED",
          "reason": "Private-repository transfer requires --allow-private-external."}
         if private_external_blocked else
-        _inspect_sonar(repository, env, workflows=workflow_files)
+        _inspect_sonar(repository, env)
         if "sonarcloud" in external_services else
         {"configuration": "UNKNOWN", "reason_code": "EXPLICIT_OPT_IN_REQUIRED",
          "reason": "No SonarQube Cloud API request was made; select --service sonarcloud or --external."}
@@ -812,6 +812,11 @@ def inspect_repository(repository, api, env=None, *, external_services=(),
                 if isinstance(value.get("execution"), dict):
                     value["execution"] = {"state": "UNKNOWN",
                                           "reason_code": "WORKFLOW_INVENTORY_UNAVAILABLE"}
+        for name in ("semgrep", "trivy"):
+            if name in results:
+                results[name]["sarif_upload"] = "UNKNOWN"
+        if isinstance(results.get("codecov", {}).get("oidc"), dict):
+            results["codecov"]["oidc"]["workflow_opt_in"] = "UNKNOWN"
         results["workflow_inventory_error"] = workflow_error
     return {
         "repository": repository,
@@ -930,7 +935,7 @@ def codeql_analysis_state(api, owner, repo, default_branch):
     }
 
 
-def _inspect_sonar(repository, env, workflows):
+def _inspect_sonar(repository, env):
     # Avoid asserting App/project state without a confirmed public response.
     key = "SONARCLOUD_API_TOKEN"
     if not env.get(key):
