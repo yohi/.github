@@ -1,5 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
+# dependencies = ["PyYAML==6.0.3"]
 # ///
 """Inspect and manage explicitly selected shared CI/CD service integrations."""
 
@@ -15,6 +16,8 @@ import sys
 import time
 from urllib.parse import quote
 
+import yaml
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 POLICY_PATH = SCRIPT_DIR.parent / "references/service-policy.json"
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
@@ -23,6 +26,7 @@ PLAN_TTL_SECONDS = 900
 MAX_PAGES = 50
 MAX_API_RESPONSE = 4 * 1024 * 1024
 MAX_PLAN_FILE = 2 * 1024 * 1024
+MAX_WORKFLOW_FILE = 1_000_000
 
 
 class Rejected(ValueError):
@@ -58,6 +62,73 @@ def canonical(value):
 
 def plan_digest(body):
     return hashlib.sha256(canonical(body)).hexdigest()
+
+
+class WorkflowLoader(yaml.SafeLoader):
+    def flatten_mapping(self, node):
+        require(not any(key.tag == "tag:yaml.org,2002:merge" for key, _ in node.value),
+                "Workflow YAML merge keys are unsupported")
+        super().flatten_mapping(node)
+
+
+WorkflowLoader.yaml_implicit_resolvers = {
+    key: [(tag, rule) for tag, rule in rules if tag != "tag:yaml.org,2002:bool"]
+    for key, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+WorkflowLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|false|True|False|TRUE|FALSE)$"),
+    list("tTfF"),
+)
+
+
+def unique_workflow_mapping(loader, node):
+    loader.flatten_mapping(node)
+    result = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=False)
+        require(isinstance(key, (str, int, bool)), "Unsupported workflow YAML mapping key")
+        require(key not in result, "Duplicate workflow YAML mapping key")
+        result[key] = loader.construct_object(value_node, deep=False)
+    return result
+
+
+WorkflowLoader.add_constructor("tag:yaml.org,2002:map", unique_workflow_mapping)
+
+
+def workflow_uses(text):
+    require(isinstance(text, str) and len(text.encode("utf-8")) <= MAX_WORKFLOW_FILE,
+            "Workflow file missing or too large")
+    try:
+        workflow = yaml.load(text, Loader=WorkflowLoader)
+    except (yaml.YAMLError, UnicodeError, RecursionError):
+        raise Rejected("Workflow YAML is invalid or unsupported") from None
+    require(isinstance(workflow, dict), "Workflow YAML root is not a mapping")
+    jobs = workflow.get("jobs")
+    require(isinstance(jobs, dict) and jobs, "Workflow jobs mapping is unavailable")
+    references = []
+    for job in jobs.values():
+        require(isinstance(job, dict), "Workflow job structure is unsupported")
+        require(("uses" in job) != ("steps" in job),
+                "Workflow job must use either a reusable workflow or steps")
+        if "uses" in job:
+            reference = job["uses"]
+            require(isinstance(reference, str) and "${{" not in reference,
+                    "Workflow reusable-job reference is unavailable")
+            references.append(reference)
+        steps = job.get("steps", [])
+        require(isinstance(steps, list), "Workflow steps structure is unsupported")
+        for step in steps:
+            require(isinstance(step, dict), "Workflow step structure is unsupported")
+            if "uses" in step:
+                require("run" not in step, "Workflow step mixes run and uses")
+                reference = step["uses"]
+                require(isinstance(reference, str) and "${{" not in reference,
+                        "Workflow action reference is unavailable")
+                references.append(reference)
+            else:
+                require(isinstance(step.get("run"), str), "Workflow step execution is unavailable")
+    return references
 
 
 def read_policy():
@@ -142,23 +213,29 @@ def workflow_inventory(api, owner, repo, default_branch):
         entries = paginated(api, path)
     except APIError as error:
         if error.status == 404:
-            return [], "NOT_CONFIGURED"
+            raise Rejected("Workflow inventory is unavailable (HTTP 404)") from None
         raise
     require(isinstance(entries, list), "Workflow directory response is invalid")
     found = []
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "file" or not str(entry.get("name", "")).endswith((".yml", ".yaml")):
+        if not isinstance(entry, dict):
+            raise Rejected("Workflow inventory entry is invalid")
+        name = entry.get("name", "")
+        if not isinstance(name, str) or not name.endswith((".yml", ".yaml")):
             continue
+        require(entry.get("type") == "file", "Workflow file type is unsupported")
         item_path = entry.get("path")
         require(isinstance(item_path, str) and item_path.startswith(".github/workflows/"), "Invalid workflow path")
         content, _, _ = api.request(f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/contents/{quote(item_path, safe='/')}?ref={quote(default_branch, safe='')}")
-        if not isinstance(content, dict) or content.get("encoding") != "base64" or not isinstance(content.get("content"), str):
-            continue
+        require(isinstance(content, dict) and content.get("encoding") == "base64" and
+                isinstance(content.get("content"), str), "Workflow content is unavailable")
         try:
-            text = base64.b64decode(content["content"], validate=False).decode("utf-8")
+            encoded = re.sub(r"\s+", "", content["content"])
+            text = base64.b64decode(encoded, validate=True).decode("utf-8")
         except (ValueError, UnicodeError):
-            continue
-        found.append({"path": item_path, "text": text})
+            raise Rejected("Workflow content is invalid") from None
+        references = workflow_uses(text)
+        found.append({"path": item_path, "text": text, "refs": references})
     return found, "ENABLED" if found else "NOT_CONFIGURED"
 
 
@@ -166,7 +243,7 @@ def workflow_state(service, workflows):
     policy = read_policy()["services"][service]
     references = []
     for workflow in workflows:
-        refs = workflow.get("refs", []) or workflow_uses(workflow.get("text", ""))
+        refs = workflow["refs"] if "refs" in workflow else workflow_uses(workflow.get("text", ""))
         if any(marker in ref for marker in policy.get("workflow_markers", []) for ref in refs):
             references.append(workflow["path"])
     workflow_status = "ENABLED" if references else "DISABLED"
@@ -178,14 +255,11 @@ def workflow_state(service, workflows):
     }
 
 
-def workflow_uses(text):
-    return re.findall(r"(?m)^\s*uses:\s*['\"]?([^\s#'\"]+)", text)
-
-
 def manual_guide(repository, service, state, reason_code, reason, configuration_url,
-                 steps, impact, documentation_url=None):
+                  steps, impact, documentation_url=None):
     owner, repo = parse_repository(repository)
     del owner, repo
+    service = "sonarcloud" if service == "sonarqubecloud" else service
     return {
         "service": service,
         "repository": repository,
@@ -267,6 +341,19 @@ def sonar_manual_guide(repository, sonar):
         ]
         url = "https://sonarcloud.io/"
         impact = ["Project registration is confirmed; analysis availability is unknown."]
+    elif sonar.get("reason_code") in ("PROJECT_BINDING_UNKNOWN", "AMBIGUOUS_PROJECT_MATCH"):
+        reason_code = sonar["reason_code"]
+        reason = sonar.get(
+            "reason",
+            "A same-name project candidate does not confirm this repository's project binding.",
+        )
+        steps = [
+            f"Open SonarQube Cloud and locate the project bound to {repository}; do not rely on a same-name match alone.",
+            f"Confirm the project's GitHub repository binding is exactly {repository}.",
+            "Review the Analysis Method and keep Automatic Analysis as the baseline unless the Owner approved the CI-based exception.",
+        ]
+        url = "https://sonarcloud.io/"
+        impact = ["Project registration and analysis availability remain unconfirmed."]
     elif sonar.get("reason_code") == "APP_ACCESS_UNKNOWN":
         reason_code = "APP_ACCESS_UNKNOWN"
         reason = "The available API evidence cannot confirm the GitHub App repository grant."
@@ -329,12 +416,22 @@ def create_codeql_plan(repository, current, target, advanced_setup, entitlement,
     require(current.get("state") in ("configured", "not-configured"), "CodeQL state is unknown; refusing plan")
     if advanced_setup and current.get("state") != target:
         raise Rejected("Advanced Setup detected; preserve it and do not migrate automatically")
+    required_checks_snapshot = required_checks_snapshot or {"state": "UNKNOWN"}
     if current.get("state") == target:
         operation = "NO_CHANGE"
+        operation_reason = "Current CodeQL Default Setup already matches the target."
     elif target == "configured" and entitlement != "ENABLED":
         operation = "BLOCKED"
+        operation_reason = "CodeQL entitlement is not confirmed."
+    elif required_checks_snapshot.get("state") != "ENABLED":
+        operation = "BLOCKED"
+        operation_reason = "Required-check and ruleset state is not fully confirmed."
+    elif target == "not-configured" and has_possible_codeql_requirement(required_checks_snapshot):
+        operation = "BLOCKED"
+        operation_reason = "Existing required checks or scanning rules may depend on CodeQL."
     else:
         operation = "APPLY"
+        operation_reason = None
     now = int(time.time()) if now is None else int(now)
     payload = ({"state": "configured", "query_suite": "default"} if target == "configured"
                else {"state": "not-configured"})
@@ -345,6 +442,7 @@ def create_codeql_plan(repository, current, target, advanced_setup, entitlement,
         "current": current,
         "target": target,
         "operation": operation,
+        "operation_reason": operation_reason,
         "payload": payload,
         "change": {"before": current, "after": payload},
         "diff": {"endpoint": "/code-scanning/default-setup",
@@ -362,7 +460,7 @@ def create_codeql_plan(repository, current, target, advanced_setup, entitlement,
         "required_checks": {
             "configuration_change": "ADDITIVE_ONLY",
             "existing_required_checks_modified": False,
-            "snapshot": required_checks_snapshot or {"state": "UNKNOWN"},
+            "snapshot": required_checks_snapshot,
         },
         "preconditions": [
             "Repository identity and current Default Setup state remain unchanged.",
@@ -622,6 +720,8 @@ def inspect_repository(repository, api, env=None, *, external_services=(),
          "reason": "No SonarQube Cloud API request was made; select --service sonarcloud or --external."}
     )
     results["codeql"] = _inspect_codeql(metadata, api, owner, repo, workflow_files)
+    if workflow_error:
+        results["codeql"]["advanced_setup"] = "UNKNOWN"
     results["github_app"] = inspect_github_apps(api, repository)
     for service in ("codecov", "sonarqubecloud"):
         app_state = results["github_app"]["services"].get(service, {})
@@ -697,14 +797,14 @@ def _inspect_codeql(metadata, api, owner, repo, workflows):
         analysis = {"state": "UNKNOWN"}
         if current["state"] == "configured":
             try:
-                rows, _, _ = api.request(
-                    f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/code-scanning/analyses?per_page=1"
-                )
-                if isinstance(rows, list):
-                    analysis = {"state": "PASS" if rows else "PENDING",
-                                "latest_analysis": rows[0].get("created_at") if rows and isinstance(rows[0], dict) else None}
-            except (APIError, Rejected, OSError, ValueError, TypeError):
-                pass
+                branch = metadata.get("default_branch")
+                require(isinstance(branch, str) and branch, "Default branch is unavailable")
+                analysis = codeql_analysis_state(api, owner, repo, branch)
+            except APIError as error:
+                analysis = {"state": "UNKNOWN", "reason_code": "ANALYSIS_API_UNAVAILABLE",
+                            "http_status": error.status}
+            except (Rejected, OSError, ValueError, TypeError):
+                analysis = {"state": "UNKNOWN", "reason_code": "ANALYSIS_EVIDENCE_INVALID"}
         return {"configuration": "ENABLED" if current["state"] == "configured" else "NOT_CONFIGURED",
                 "advanced_setup": advanced, "setup": current, "eligibility": codeql_eligibility(metadata),
                 "analysis": analysis}
@@ -716,6 +816,40 @@ def _inspect_codeql(metadata, api, owner, repo, workflows):
         return {"configuration": "UNKNOWN", "advanced_setup": advanced,
                 "reason_code": "AUTH_OR_ENTITLEMENT_UNKNOWN",
                 "reason": f"Default Setup state could not be confirmed (HTTP {status})."}
+
+
+def codeql_analysis_state(api, owner, repo, default_branch):
+    encoded_owner, encoded_repo = quote(owner, safe=""), quote(repo, safe="")
+    branch = quote(default_branch, safe="")
+    commit, _, _ = api.request(f"/repos/{encoded_owner}/{encoded_repo}/commits/{branch}")
+    require(isinstance(commit, dict) and isinstance(commit.get("sha"), str) and commit["sha"],
+            "Default-branch commit identity is unavailable")
+    head_sha = commit["sha"]
+    rows = paginated(
+        api, f"/repos/{encoded_owner}/{encoded_repo}/code-scanning/analyses"
+    )
+    ref = f"refs/heads/{default_branch}"
+    matching_ref_head = [
+        row for row in rows
+        if isinstance(row, dict) and row.get("ref") == ref and row.get("commit_sha") == head_sha
+    ]
+    codeql_rows = [
+        row for row in matching_ref_head
+        if isinstance(row.get("tool"), dict) and
+        isinstance(row["tool"].get("name"), str) and
+        row["tool"]["name"].casefold() == "codeql"
+    ]
+    if not codeql_rows:
+        return {"state": "UNKNOWN", "reason_code": "NO_CURRENT_CODEQL_ANALYSIS",
+                "expected_tool": "CodeQL", "expected_ref": ref, "expected_commit_sha": head_sha}
+    row = codeql_rows[0]
+    if "error" not in row or row["error"] not in (None, ""):
+        return {"state": "FAIL" if isinstance(row.get("error"), str) and row["error"] else "UNKNOWN",
+                "reason_code": "ANALYSIS_ERROR" if row.get("error") else "ANALYSIS_ERROR_STATE_UNKNOWN",
+                "tool": row["tool"]["name"], "ref": row["ref"], "commit_sha": row["commit_sha"],
+                "error_present": bool(row.get("error"))}
+    return {"state": "PASS", "tool": row["tool"]["name"], "ref": row["ref"],
+            "commit_sha": row["commit_sha"], "latest_analysis": row.get("created_at")}
 
 
 def _inspect_sonar(repository, env, workflows):
@@ -823,6 +957,7 @@ def recommendations(inspection, free_only=True, service=None):
     if service is not None:
         require(service in SERVICE_NAMES, "Unknown service")
     policy = read_policy()
+    defaults = policy.get("defaults", {})
     result = []
     for name in SERVICE_NAMES:
         if service is not None and name != service:
@@ -835,10 +970,16 @@ def recommendations(inspection, free_only=True, service=None):
             recommended = "CONDITIONAL"
         if name == "sonarcloud" and status == "UNKNOWN":
             recommended = "CONDITIONAL"
-        if free_only and spec.get("paid_features") == "BLOCK":
-            mode = "FREE_ONLY"
-        else:
-            mode = "STANDARD"
+        if name == "codeql":
+            eligibility = observed.get("eligibility", "UNKNOWN")
+            if eligibility == "NOT_APPLICABLE":
+                recommended = "NOT_APPLICABLE"
+            elif eligibility != "ENABLED":
+                recommended = "CONDITIONAL"
+        effective_free_only = (
+            free_only and defaults.get("free_only", False)
+        ) or spec.get("paid_features", defaults.get("paid_features")) == "BLOCK"
+        mode = "FREE_ONLY" if effective_free_only else "STANDARD"
         result.append({"service": name, "configuration": status,
                        "recommendation": recommended, "mode": mode,
                        "reason": spec["recommendation_reason"]})
@@ -887,20 +1028,23 @@ def read_required_checks_snapshot(api, owner, repo, branch):
             f"/repos/{encoded_owner}/{encoded_repo}/branches/{encoded_branch}/protection/required_status_checks"
         )
         if status == 200 and isinstance(response, dict):
-            contexts = response.get("contexts", [])
-            checks = response.get("checks", [])
+            contexts = response.get("contexts")
+            checks = response.get("checks")
             require(isinstance(contexts, list) and isinstance(checks, list),
                     "Branch required-check response is invalid")
+            require(all(isinstance(item, str) for item in contexts) and
+                    all(isinstance(item, dict) and isinstance(item.get("context"), str)
+                        for item in checks),
+                    "Branch required-check entries are invalid")
             branch_checks = {"contexts": sorted(set(item for item in contexts if isinstance(item, str))),
                              "checks": sorted(
                                  [{"context": item.get("context"), "app_id": item.get("app_id")}
-                                  for item in checks if isinstance(item, dict)],
+                                  for item in checks],
                                  key=lambda item: (str(item["context"]), str(item["app_id"])),
                              )}
             branch_state = "ENABLED"
-    except APIError as error:
-        if error.status == 404:
-            branch_state = "NOT_CONFIGURED"
+    except APIError:
+        pass
     except (Rejected, OSError, ValueError, TypeError):
         pass
     try:
@@ -909,24 +1053,17 @@ def read_required_checks_snapshot(api, owner, repo, branch):
         )
         normalized = []
         for ruleset in rulesets:
-            if not isinstance(ruleset, dict):
-                continue
-            checks = []
-            for rule in ruleset.get("rules", []):
-                if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
-                    continue
-                params = rule.get("parameters", {})
-                for item in params.get("required_status_checks", []) if isinstance(params, dict) else []:
-                    if isinstance(item, dict):
-                        checks.append({"context": item.get("context"), "integration_id": item.get("integration_id")})
-            normalized.append({
-                "id": ruleset.get("id"),
-                "enforcement": ruleset.get("enforcement"),
-                "target": ruleset.get("target"),
-                "conditions": ruleset.get("conditions"),
-                "required_checks": sorted(checks, key=lambda item: (str(item["context"]), str(item["integration_id"]))),
-            })
-        return {"state": "ENABLED" if branch_state != "UNKNOWN" else "UNKNOWN",
+            require(isinstance(ruleset, dict) and isinstance(ruleset.get("id"), int) and
+                    ruleset.get("enforcement") in ("active", "evaluate", "disabled") and
+                    isinstance(ruleset.get("target"), str) and
+                    isinstance(ruleset.get("conditions"), dict) and
+                    isinstance(ruleset.get("rules"), list),
+                    "Ruleset snapshot is incomplete")
+            require(all(isinstance(rule, dict) and isinstance(rule.get("type"), str)
+                        for rule in ruleset["rules"]),
+                    "Ruleset rules are incomplete")
+            normalized.append(ruleset)
+        return {"state": "ENABLED" if branch_state == "ENABLED" else "UNKNOWN",
                 "branch": branch, "branch_protection": branch_state,
                 "branch_required_checks": branch_checks, "rulesets": sorted(normalized, key=lambda item: str(item["id"]))}
     except (APIError, Rejected, OSError, ValueError, TypeError):
@@ -934,7 +1071,56 @@ def read_required_checks_snapshot(api, owner, repo, branch):
                 "branch_required_checks": branch_checks, "rulesets": None}
 
 
-def apply_codeql_plan(plan, approval, api, now=None, expected_repository=None):
+def has_possible_codeql_requirement(snapshot):
+    branch_checks = snapshot.get("branch_required_checks")
+    if not isinstance(branch_checks, dict) or branch_checks.get("contexts") or branch_checks.get("checks"):
+        return True
+    for ruleset in snapshot.get("rulesets", []):
+        if ruleset.get("enforcement") != "active":
+            continue
+        for rule in ruleset.get("rules", []):
+            if rule.get("type") == "code_scanning":
+                return True
+            if rule.get("type") == "required_status_checks":
+                params = rule.get("parameters")
+                required = params.get("required_status_checks") if isinstance(params, dict) else None
+                if not isinstance(required, list) or required:
+                    return True
+    return False
+
+
+def validate_plan_time(body, now):
+    created_at = body.get("created_at")
+    expires_at = body.get("expires_at")
+    require(type(created_at) is int and type(expires_at) is int and created_at >= 0 and
+            expires_at == created_at + PLAN_TTL_SECONDS,
+            "Plan creation and expiry timestamps are inconsistent")
+    require(created_at <= now <= expires_at, "Plan expired or is not yet valid; regenerate it")
+
+
+def current_codeql_state(body, api):
+    owner, repo = parse_repository(body["repository"]["full_name"])
+    metadata = gh_api_json(api, f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}")
+    require(isinstance(metadata, dict) and
+            metadata.get("id") == body["repository"]["id"] and
+            metadata.get("full_name") == body["repository"]["full_name"] and
+            metadata.get("visibility") == body["repository"]["visibility"] and
+            ((metadata.get("owner") or {}).get("login") if isinstance(metadata.get("owner"), dict)
+             else metadata.get("owner")) == body["repository"]["owner"] and
+            isinstance(metadata.get("default_branch"), str) and metadata["default_branch"],
+            "Repository identity changed or is incomplete; regenerate the plan")
+    current, _, status = api.request(
+        f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/code-scanning/default-setup"
+    )
+    require(status != 202, "CodeQL setup request is pending; verify later")
+    require(isinstance(current, dict) and
+            current.get("state") == body["current"].get("state") and
+            current.get("query_suite") == body["current"].get("query_suite"),
+            "CodeQL state changed; regenerate the plan")
+    return owner, repo, metadata, current
+
+
+def apply_codeql_plan(plan, approval, api, now=None, expected_repository=None, clock=None):
     require(isinstance(plan, dict) and set(plan) == {"body", "digest"}, "Invalid CodeQL plan")
     body = plan["body"]
     require(plan["digest"] == plan_digest(body), "Plan digest mismatch")
@@ -949,25 +1135,15 @@ def apply_codeql_plan(plan, approval, api, now=None, expected_repository=None):
                                     if body.get("target") == "configured"
                                     else {"state": "not-configured"}),
             "Invalid CodeQL plan payload")
-    now = int(time.time()) if now is None else int(now)
-    require(isinstance(body.get("expires_at"), int) and now <= body["expires_at"], "Plan expired; regenerate it")
+    clock = time.time if clock is None else clock
+    current_time = lambda: int(clock() if now is None else now)
+    validate_plan_time(body, current_time())
     require(body.get("operation") in ("APPLY", "NO_CHANGE"), "Plan is blocked and cannot be applied")
     if body["operation"] == "NO_CHANGE":
+        current_codeql_state(body, api)
+        validate_plan_time(body, current_time())
         return {"result": "NO_CHANGE", "configuration": body["current"]["state"]}
-    owner, repo = parse_repository(body["repository"]["full_name"])
-    metadata = gh_api_json(api, f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}")
-    require(metadata.get("id") == body["repository"]["id"] and
-            metadata.get("full_name") == body["repository"]["full_name"] and
-            metadata.get("visibility") == body["repository"]["visibility"] and
-            ((metadata.get("owner") or {}).get("login") if isinstance(metadata.get("owner"), dict)
-             else metadata.get("owner")) == body["repository"]["owner"],
-            "Repository identity changed; regenerate the plan")
-    current, _, _ = api.request(
-        f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/code-scanning/default-setup"
-    )
-    require(current.get("state") == body["current"].get("state") and
-            current.get("query_suite") == body["current"].get("query_suite"),
-            "CodeQL state changed; regenerate the plan")
+    owner, repo, metadata, _ = current_codeql_state(body, api)
     workflows, _ = workflow_inventory(api, owner, repo, metadata["default_branch"])
     advanced = has_advanced_codeql(workflows)
     require(not advanced and not body.get("advanced_setup_detected"),
@@ -978,6 +1154,7 @@ def apply_codeql_plan(plan, approval, api, now=None, expected_repository=None):
             "Required-check or ruleset state is unknown or changed; no change was made")
     require(codeql_eligibility(metadata) == body["eligibility"] == "ENABLED",
             "CodeQL entitlement is not confirmed; no change was made")
+    validate_plan_time(body, current_time())
     _, _, response_status = api.request(
         f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/code-scanning/default-setup",
         method="PATCH", body=body["payload"],
@@ -995,9 +1172,31 @@ def verify(repository, api, service, allow_private_external=False):
     inspected = inspect_repository(repository, api, external_services=external,
                                    allow_private_external=allow_private_external)
     if service:
+        result = inspected["services"].get(service, {"configuration": "UNKNOWN"})
         return {"repository": repository, "service": service,
-                "result": inspected["services"].get(service, {"configuration": "UNKNOWN"})}
+                "status": service_verification_status(result), "result": result}
     return inspected
+
+
+def service_verification_status(result):
+    if not isinstance(result, dict):
+        return "PARTIAL"
+    if result.get("configuration", "UNKNOWN") in ("UNKNOWN", "BLOCKED", "PENDING"):
+        return "PARTIAL"
+    if result.get("advanced_setup") == "UNKNOWN" or has_manual_guidance(result):
+        return "PARTIAL"
+    secret = result.get("secret")
+    if result.get("workflow") == "ENABLED" and isinstance(secret, dict) and secret.get("state") == "UNKNOWN":
+        return "PARTIAL"
+    analysis = result.get("analysis")
+    if result.get("configuration") == "ENABLED" and isinstance(analysis, dict) and analysis.get("state") != "PASS":
+        return "PARTIAL"
+    quality_gate = result.get("quality_gate")
+    if isinstance(quality_gate, dict) and quality_gate.get("state") in ("UNKNOWN", "BLOCKED", "PENDING", "FAIL"):
+        return "PARTIAL"
+    if isinstance(quality_gate, str) and quality_gate in ("UNKNOWN", "BLOCKED", "PENDING", "FAIL"):
+        return "PARTIAL"
+    return "COMPLETE"
 
 
 def human_output(result):

@@ -4,7 +4,7 @@
 
 ## Commands
 
-Run from the copied `skills/shared-ci-cd` directory or replace the relative script path with its absolute path. GitHub API inspection does not contact Codecov or SonarQube Cloud. An explicit `--service codecov` or `--service sonarcloud` opts into only that service's read API; `inspect --external` opts into both. `verify --service <service>` opts into the selected service. This boundary is important for private repositories:
+Run from the copied `skills/shared-ci-cd` directory or replace the relative script path with its absolute path. `uv run --script` uses the script's pinned `PyYAML==6.0.3` for safe structural workflow parsing. GitHub API inspection does not contact Codecov or SonarQube Cloud. An explicit `--service codecov` or `--service sonarcloud` opts into only that service's read API; `inspect --external` opts into both. `verify --service <service>` opts into the selected service. This boundary is important for private repositories:
 
 ```bash
 uv run --script scripts/services.py inspect --repo yohi/example
@@ -18,7 +18,7 @@ uv run --script scripts/services.py apply --repo yohi/example --plan /tmp/codeql
 uv run --script scripts/services.py verify --repo yohi/example --service codeql
 ```
 
-JSON is the default output; `--format text` prints a human-readable summary. Exit codes are `0` for a complete read or `NO_CHANGE`, `2` for a rejected/failed operation, and `3` for a partial result, pending/blocked state, or manual setup guide. A manual guide is not an API execution failure. API authentication and rate-limit errors are reported without raw headers or response bodies.
+JSON is the default output; `--format text` prints a human-readable summary. Exit codes are `0` for a complete read or a revalidated `NO_CHANGE`, `2` for a rejected/failed operation, and `3` for a partial result, pending/blocked state, unconfirmed/failed selected-service verification, or manual setup guide. A manual guide is not an API execution failure. API authentication and rate-limit errors are reported without raw headers or response bodies.
 
 `gh` must already be authenticated for GitHub API calls. The CLI does not request or print its token. The API host is restricted to `github.com`. Set `CODECOV_API_TOKEN` and/or `SONARCLOUD_API_TOKEN` in the local environment to enable their selected read-only API inspections. These are service API credentials, not GitHub Actions upload secrets. SonarQube Cloud defaults to the EU host `sonarcloud.io`; set `SONARCLOUD_API_HOST` to the documented regional host `sonarqube.us` or `sonarqube.au` when appropriate. Other hosts are rejected. Do not paste credentials into chat, a plan, or a repository file.
 
@@ -39,14 +39,16 @@ The CLI inspects GitHub workflows, repository metadata, repository-level Actions
 - Explicit opt-in and free-only are defaults. Recommendations do not authorize an external change.
 - Semgrep Community Edition and Trivy OSS remain optional reusable workflows; SARIF upload is separately opt-in. Public-repository eligibility can be reported; private-repository entitlement is `UNKNOWN`.
 - Snyk is conditional, Node-focused, and requires `SNYK_TOKEN`; avoid unconditional overlap with Dependabot or Trivy.
-- GitHub CodeQL Default Setup is the preferred new Code Scanning integration where entitlement is confirmed. An existing Advanced Setup is preserved; migration is never automatic.
+- GitHub CodeQL Default Setup is the preferred new Code Scanning integration only where entitlement is confirmed. An existing Advanced Setup is preserved; migration is never automatic. Unknown or ineligible repositories are conditional/not applicable, not `PREFERRED`.
 - Codecov registration, upload-secret presence and coverage results are independent. Its API access token is distinct from `CODECOV_TOKEN`.
 - SonarQube Cloud Automatic Analysis remains the baseline. A project import or analysis-mode change is not automated.
 - No paid feature, service contract, app installation, bulk change, Secret write, or Variable write is performed.
 
 ## CodeQL Plan / Apply / Verify
 
-`plan` captures repository full name, numeric ID, owner, visibility, current and target setup, API payload, required access, eligibility, expiry, preconditions and residual risks. The digest covers the canonical plan body; it detects modification but is not human approval. Plan files contain no access tokens or Secret values.
+`plan` captures repository full name, numeric ID, owner, visibility, current and target setup, API payload, required access, eligibility, creation/expiry timestamps, preconditions and residual risks. The digest covers the canonical plan body; it detects modification but is not human approval. Plan files contain no access tokens or Secret values.
+
+Every `.yml`/`.yaml` workflow must be retrieved and parse as a structurally supported Actions workflow before the CLI claims Advanced Setup is absent. YAML is parsed with the pinned safe loader; duplicate keys, merge keys, invalid structure, unreadable content, and unsupported/dynamic `uses` references fail closed. An incomplete inventory yields `UNKNOWN` and blocks planning/application.
 
 The current default query payload is:
 
@@ -57,7 +59,9 @@ The current default query payload is:
 }
 ```
 
-Disable uses `{"state":"not-configured"}`. Existing state returns `NO_CHANGE`. Applying requires the exact digest after Human Owner approval. Immediately before the PATCH, the CLI rechecks repository identity and visibility, current Default Setup state, Advanced Setup evidence, entitlement, branch required checks, and repository/inherited rulesets. It does not change required checks or rulesets. An unknown entitlement, inaccessible protection/ruleset state, stale identity/state, expiry, or detected Advanced Setup fails closed. HTTP 202 is `PENDING`; run `verify` later rather than polling indefinitely.
+Disable uses `{"state":"not-configured"}`. Existing state returns `NO_CHANGE` only after rechecking repository identity and current setup. Applying requires a consistent creation/expiry window and the exact digest after Human Owner approval. Immediately before the PATCH, the CLI rechecks expiry, identity and visibility, current Default Setup state, Advanced Setup evidence, entitlement, branch required checks, and the full repository/inherited ruleset data returned by the API. Ambiguous branch-protection 404s and incomplete rulesets are `UNKNOWN`. Disable is conservatively blocked when any branch-required check exists or an active ruleset contains required-status-check or code-scanning rules, because a CodeQL dependency cannot be excluded. It never changes required checks or rulesets. An unknown entitlement, inaccessible protection/ruleset state, stale identity/state, expiry, or detected Advanced Setup fails closed. HTTP 202 is `PENDING`; run `verify` later rather than polling indefinitely.
+
+CodeQL analysis is `PASS` only when a CodeQL analysis row matches the current default-branch ref and commit and reports no analysis error. Other tools, old commits, missing error status, failed analysis, or inaccessible evidence cannot be `PASS`. `verify --service codeql` exits nonzero for unconfirmed, failed, pending, or blocked verification; errors from unselected services do not determine the selected-service result.
 
 GitHub's REST API currently documents `GET` and `PATCH /repos/{owner}/{repo}/code-scanning/default-setup`. Classic PATs need `repo` for public/private access or `public_repo` for public-only access. For fine-grained credentials, use the API's `X-Accepted-GitHub-Permissions` response and grant only the required access. This CLI does not change credentials or required checks. Public repositories are treated as eligible; personal private repositories are `NOT_APPLICABLE`; organization-private entitlement is `UNKNOWN` and blocks enabling.
 
