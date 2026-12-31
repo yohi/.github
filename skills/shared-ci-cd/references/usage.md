@@ -44,3 +44,17 @@ Replacement: set mode to replace, specify the existing committed file and preser
 Update: use update instead of plan, with mode replace and equivalent spec for an existing generated caller; only pinned SHA may change in the parsed document. Supply the newly approved source SHA and review the diff. No automatic update PR or branch creation. status is a read-only inventory/recommendation alias.
 
 For Phase 2, 3 and 5 integrations, use the actual central workflow_call contracts and templates in yohi/.github. See migration-policy.md. Human-facing installation and rollback are documented in the central repository's docs/shared-ci-cd-adoption.md; the portable skill does not require that document to run.
+
+## Phase 2 service inspection and management
+
+The workflow migration CLI above stays offline. Use the separate online CLI for remote service state; it requires the existing GitHub CLI login and does not alter workflows:
+
+```bash
+uv run --script scripts/services.py inspect --repo yohi/example
+uv run --script scripts/services.py recommend --repo yohi/example --free-only
+uv run --script scripts/services.py plan --repo yohi/example --service codeql --mode default --output /tmp/codeql-plan.json
+uv run --script scripts/services.py apply --repo yohi/example --plan /tmp/codeql-plan.json --approve APPROVED_PLAN_DIGEST
+uv run --script scripts/services.py verify --repo yohi/example --service sonarcloud --format text
+```
+
+Output is JSON unless `--format text` is selected. Codecov/SonarQube Cloud API calls require `--service` or `--external`; for non-public repositories they additionally require the explicit `--allow-private-external` flag. Only CodeQL Default Setup has a remote write path; review and explicitly approve its exact digest first. API credentials for Codecov/SonarQube Cloud are optional local environment variables and must never be supplied as CLI arguments. Secret values are never read. Full state semantics, scopes, authentication, limits and manual guides are in [Phase 2 service management](service-management.md).

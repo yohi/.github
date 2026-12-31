@@ -49,6 +49,16 @@ Codecov MCP, if separately approved, is optional read-only evidence for the exis
 
 Semgrep and Trivy require caller security-events: write even when upload_sarif is false; enabling upload is a separate opt-in. CodeQL additionally requires actions: read and suitable Code Scanning entitlement. Verify fork-PR permission restrictions and language/build compatibility. External services and rule/DB downloads (including Semgrep, Snyk, SonarCloud, Codecov and Trivy) require appropriate data policy and Owner approval for private repositories. Tool versions may be fixed but dynamic rule registries, DBs, transitive pip dependencies and container tags are not byte-reproducible. Do not treat scan failure as a pass.
 
+### Phase 2 service management CLI
+
+The separate [`services.py` CLI](../skills/shared-ci-cd/references/service-management.md) inspects GitHub workflow evidence, service APIs, App installation visibility, Secret names and repository Variables for one repository. Codecov and SonarQube Cloud API calls require explicit service selection (or `--external`); confirm private-repository data policy first. Its recommendations are not approvals. Unavailable evidence is `UNKNOWN`; workflow presence, service registration, Secret existence, analysis execution and Quality Gate results remain distinct. Existing integrations are preserved.
+
+New Code Scanning should prefer GitHub Native CodeQL Default Setup where eligibility is confirmed. The CLI can prepare a time-limited, identity-bound enable/disable plan; only a Human-Owner-approved digest can apply it. Apply rechecks identity, current state, Advanced Setup evidence, entitlement and readable branch-protection state. It does not change required checks. HTTP 202 means `PENDING`, not successful analysis. Personal private repositories are not applicable to free CodeQL; organization-private entitlement is unknown unless confirmed.
+
+Codecov's API access token is separate from `CODECOV_TOKEN`. The fixed Action revision used by `common-codecov` documents OIDC, but OIDC remains on hold because adding `id-token: write` safely across caller/reusable-workflow permissions needs a separately approved interface change. Token authentication and existing workflow behavior are unchanged.
+
+SonarQube Cloud remains on Automatic Analysis by default. The documented project-search API can return a same-name candidate, but it cannot confirm that candidate's GitHub repository binding; therefore analysis and Quality Gate remain `UNKNOWN`. Project import, binding, analysis-mode changes and non-public endpoints are not automated. A scoped manual guide uses the official entry point instead of guessing a project URL. A SonarCloud manual step does not stop independent service inspection. The service policy and command/credentials contract are documented in the CLI reference above; `services.py` has no dependency on the offline `cli.py`.
+
 ## Phase 3 — Release and publication
 
 | Workflow | Contract |

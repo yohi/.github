@@ -49,6 +49,16 @@ Codecov MCPは別途承認された場合のみ、既存レビューのread-only
 
 Semgrep/Trivy は upload_sarif=false でも caller の security-events: write が必要。SARIF Upload は別の明示 opt-in。CodeQL は actions: read、Code Scanning 利用資格と対応言語・build modeを確認。Fork PR の権限制限も確認する。Semgrep/Snyk/Sonar/Codecov/Trivy 等の外部サービス・ルール・DB取得は private repo のデータポリシーと Owner 承認を要する。Trivy DB・Semgrep rule registry・pip の推移依存・Snyk Docker tag 等は動的であり、完全なバイト再現性は未保証。スキャン結果を無条件で PASS 扱いにしない。
 
+### Phase 2 サービス管理CLI
+
+別CLIの [`services.py`](../skills/shared-ci-cd/references/service-management.md) は、1つのRepositoryを対象にGitHub Workflowの証拠、サービスAPI、確認可能なApp導入範囲、Secret名、Repository Variablesを調べる。CodecovとSonarQube CloudのAPI通信にはServiceの明示指定（または `--external`）が必要。Private Repositoryでは事前にデータ送信方針を確認する。推奨は設定変更の承認ではない。取得不能な情報は `UNKNOWN` とし、Workflowの存在、外部Project登録、Secretの存在、解析実行、Quality Gate結果を分けて扱う。既存連携は維持する。
+
+新規Code Scanningでは、利用資格を確認できる場合にGitHub Native CodeQL Default Setupを優先する。CLIは期限付きでRepository Identityに結び付いた有効化・無効化Planを作成できる。Human OwnerがDigestを明示承認した場合のみApplyできる。Apply直前にIdentity、現在状態、Advanced Setup、利用資格、取得可能なBranch Protection状態を再確認する。Required Checksは変更しない。HTTP 202は `PENDING` であり、解析成功ではない。個人所有Private Repositoryは無料CodeQLの対象外、Organization所有Private Repositoryの資格は確認できなければ不明とする。
+
+CodecovのAPI Access Tokenと `CODECOV_TOKEN` は別の認証情報。`common-codecov` が固定するAction RevisionはOIDCを公開資料でサポートしているが、CallerとReusable Workflowの権限関係を安全に変更する別途承認が必要なため、`id-token: write` の追加は保留。既存Token認証とWorkflow動作は変更しない。
+
+SonarQube CloudはAutomatic Analysisを既定とする。公開Project Search APIで同じ名前の候補が返る場合があるが、GitHub RepositoryとのBindingは確認できない。そのため解析・Quality Gateは `UNKNOWN` とする。Project Import、Binding、解析方式の変更、非公開APIは自動化しない。安全なProject URLを作れない場合は推測せず、公式入口を使った範囲限定の手動設定ガイドを出す。SonarCloudの手動操作待ちは独立したサービスの調査を停止しない。ポリシー、CLI、認証の詳細は上記の英語正本を参照。`services.py` はOfflineの `cli.py` と分離している。
+
 ## Phase 3
 | Workflow | 契約 |
 | --- | --- |

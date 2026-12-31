@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "explicit_opt_in": true,
+    "free_only": true,
+    "paid_features": "BLOCK",
+    "private_repository_external_transfer": "OWNER_APPROVAL_REQUIRED",
+    "bulk_changes": "FORBIDDEN",
+    "github_native_preferred": true,
+    "unknown_is_not_unconfigured": true
+  },
+  "services": {
+    "semgrep": {
+      "workflow_markers": [
+        "common-semgrep",
+        "semgrep/semgrep-action"
+      ],
+      "recommendation": "OPTIONAL",
+      "recommendation_reason": "Use the existing Community Edition workflow only when explicitly opted in; SARIF upload is separate."
+    },
+    "trivy": {
+      "workflow_markers": [
+        "common-trivy",
+        "aquasecurity/trivy-action"
+      ],
+      "recommendation": "OPTIONAL",
+      "recommendation_reason": "Use the existing OSS workflow when its filesystem scan fits; external registration is not required."
+    },
+    "snyk": {
+      "workflow_markers": [
+        "common-snyk",
+        "snyk/actions"
+      ],
+      "required_secrets": [
+        "SNYK_TOKEN"
+      ],
+      "recommendation": "CONDITIONAL",
+      "recommendation_reason": "Keep existing usage; opt in only when Node coverage and plan limits justify overlap with Dependabot or Trivy."
+    },
+    "codeql": {
+      "workflow_markers": [
+        "common-codeql",
+        "github/codeql-action/init",
+        "github/codeql-action/analyze"
+      ],
+      "recommendation": "PREFERRED",
+      "recommendation_reason": "Prefer GitHub Native Default Setup for a new eligible Code Scanning integration."
+    },
+    "codecov": {
+      "workflow_markers": [
+        "common-codecov",
+        "codecov/codecov-action"
+      ],
+      "required_secrets": [
+        "CODECOV_TOKEN"
+      ],
+      "recommendation": "CONDITIONAL",
+      "recommendation_reason": "Use for explicitly opted-in coverage reporting; preserve existing upload auth and checks.",
+      "oidc": {
+        "verified_action_sha": "303a32d7a59b442fa8d48b6a1cc6825c09c847a5",
+        "action_support": true,
+        "implementation_status": "HOLD_CALLER_PERMISSION"
+      }
+    },
+    "sonarcloud": {
+      "workflow_markers": [
+        "common-sonarcloud",
+        "sonarqubecloud"
+      ],
+      "required_secrets": [
+        "SONAR_TOKEN"
+      ],
+      "recommendation": "PREFERRED",
+      "recommendation_reason": "Keep Automatic Analysis as the baseline; do not add the CI workflow unless the Owner chose that exception."
+    }
+  },
+  "manual_guidance": {
+    "enabled": true,
+    "sonarcloud_entry_url": "https://sonarcloud.io/",
+    "github_installations_url": "https://github.com/settings/installations",
+    "secret_settings_url": "https://github.com/{owner}/{repo}/settings/secrets/actions",
+    "variable_settings_url": "https://github.com/{owner}/{repo}/settings/variables/actions"
+  },
+  "mutations": {
+    "allowed_services": [
+      "codeql"
+    ],
+    "github_app_installation": false,
+    "secrets": false,
+    "variables": false,
+    "sonarcloud": false,
+    "snyk": false
+  }
+}

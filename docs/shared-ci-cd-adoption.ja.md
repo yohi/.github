@@ -70,6 +70,8 @@ Spec形式やコマンドの正本は[CLI Reference](../skills/shared-ci-cd/refe
 
 31本のCatalogのうち17本は独立read-only Caller生成対象、Security/Coverage/Release/Deployの14本は手動統合です。[移行ポリシー](../skills/shared-ci-cd/references/migration-policy.md)参照。生成器はテスト置換の意味的安全性を保証しません。commit済み既存Workflowに解析不能なものが1件でもあれば（未対応YAML Merge Keyを含む）、ADDを含め全計画生成を拒否します。そのWorkflowを維持し、別途承認された手動統合、または本当に必要な場合に別途YAMLを是正します。ガードを無効化しません。
 
+Phase 2のサービス状態調査、条件付き推奨、明示承認済みCodeQL Default Setup Planには、別のOnline [`services.py` CLI](../skills/shared-ci-cd/references/service-management.md)を使用します。Offline Workflow CLIの契約は変更しません。App導入、Secret配布、Variable変更、SonarQube Cloud Project Import、Caller Workflow編集は自動化しません。サービス登録・解析状態はWorkflowの有無と区別します。
+
 Owner承認後のみapply。verifyはstage/commit前に実行します（同一HEADと計画済みの未stageまたは未追跡ファイル1件を期待）。別途承認があればCaller CIを実行。必須チェック・Rulesetの状態が不明なら既存チェックを維持します。Commit/Push/PRは個別の権限、Merge/Release/Deployの自動実行は禁止です。
 
 ## Update and rollback
