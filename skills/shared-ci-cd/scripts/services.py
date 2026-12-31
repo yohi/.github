@@ -24,6 +24,7 @@ REPO_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 SERVICE_NAMES = ("semgrep", "trivy", "snyk", "codeql", "codecov", "sonarcloud")
 PLAN_TTL_SECONDS = 900
 MAX_PAGES = 50
+CODEQL_MUTATIONS_HOLD = True
 MAX_API_RESPONSE = 4 * 1024 * 1024
 MAX_PLAN_FILE = 2 * 1024 * 1024
 MAX_WORKFLOW_FILE = 1_000_000
@@ -433,7 +434,8 @@ def advanced_setup_state(workflows):
     # Without resolving or executing external code, absence cannot be established.
     if references:
         return "UNKNOWN"
-    return "NOT_CONFIGURED"
+    # Local workflow inventory cannot exclude analyses uploaded by external CI.
+    return "UNKNOWN"
 
 
 def create_codeql_plan(repository, current, target, advanced_setup, entitlement, now=None,
@@ -451,12 +453,13 @@ def create_codeql_plan(repository, current, target, advanced_setup, entitlement,
         advanced_setup if advanced_setup in ("ENABLED", "NOT_CONFIGURED", "UNKNOWN")
         else "ENABLED" if advanced_setup else "NOT_CONFIGURED"
     )
-    if advanced_state != "NOT_CONFIGURED":
-        raise Rejected("Advanced Setup is detected or unconfirmed; preserve it and hold this plan")
     required_checks_snapshot = required_checks_snapshot or {"state": "UNKNOWN"}
     if current.get("state") == target:
         operation = "NO_CHANGE"
         operation_reason = "Current CodeQL Default Setup already matches the target."
+    elif advanced_state != "NOT_CONFIGURED":
+        operation = "BLOCKED"
+        operation_reason = "Advanced Setup is detected or unconfirmed; preserve it and hold this plan."
     elif target == "configured" and entitlement != "ENABLED":
         operation = "BLOCKED"
         operation_reason = "CodeQL entitlement is not confirmed."
@@ -466,6 +469,9 @@ def create_codeql_plan(repository, current, target, advanced_setup, entitlement,
     elif target == "not-configured" and has_possible_codeql_requirement(required_checks_snapshot):
         operation = "BLOCKED"
         operation_reason = "Existing required checks or scanning rules may depend on CodeQL."
+    elif CODEQL_MUTATIONS_HOLD:
+        operation = "BLOCKED"
+        operation_reason = "CodeQL remote setup mutations are on hold while read-only Phase 2 verification is completed."
     else:
         operation = "APPLY"
         operation_reason = None
@@ -1218,12 +1224,20 @@ def apply_codeql_plan(plan, approval, api, now=None, expected_repository=None, c
     clock = time.time if clock is None else clock
     current_time = lambda: int(clock() if now is None else now)
     validate_plan_time(body, current_time())
-    require(body.get("operation") in ("APPLY", "NO_CHANGE"), "Plan is blocked and cannot be applied")
-    if body["operation"] == "NO_CHANGE":
+    require(isinstance(body.get("current"), dict) and
+            body["current"].get("state") in ("configured", "not-configured"),
+            "Invalid CodeQL plan current state")
+    if body["target"] == body["current"]["state"]:
+        require(body.get("operation") == "NO_CHANGE",
+                "Only read-only NO_CHANGE verification is currently allowed")
         current_codeql_state(body, api)
         validate_plan_time(body, current_time())
         return {"result": "NO_CHANGE", "configuration": body["current"]["state"]}
+    require(body.get("operation") == "APPLY",
+            "Plan is blocked and cannot be applied")
     owner, repo, metadata, _ = current_codeql_state(body, api)
+    require(not CODEQL_MUTATIONS_HOLD,
+            "CodeQL remote setup mutations are on hold; no change was made")
     workflows, _ = workflow_inventory(api, owner, repo, metadata["default_branch"])
     advanced = advanced_setup_state(workflows)
     require(advanced == "NOT_CONFIGURED" and not body.get("advanced_setup_detected"),

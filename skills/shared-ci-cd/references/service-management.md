@@ -1,6 +1,6 @@
 # Phase 2 service management
 
-`scripts/services.py` is the online, read-mostly companion to the offline workflow migration CLI in `scripts/cli.py`. It inspects one `OWNER/REPOSITORY` at a time, recommends optional integrations, creates an approval-bound CodeQL Default Setup plan, and verifies observed state. It never installs Apps, changes secrets or variables, imports SonarQube Cloud projects, edits workflows, or changes required checks. Only an explicitly approved CodeQL plan can issue a remote write.
+`scripts/services.py` is the online, read-mostly companion to the offline workflow migration CLI in `scripts/cli.py`. It inspects one `OWNER/REPOSITORY` at a time, recommends optional integrations, reports CodeQL Default Setup plan status, and verifies observed state. It never installs Apps, changes secrets or variables, imports SonarQube Cloud projects, edits workflows, or changes required checks. CodeQL enable/disable writes are on HOLD in this Phase 2; no plan digest or approval can release the hold. This CLI is currently read-only, including for CodeQL.
 
 ## Commands
 
@@ -14,9 +14,10 @@ uv run --script scripts/services.py inspect --repo yohi/private-repository \
   --service codecov --allow-private-external
 uv run --script scripts/services.py recommend --repo yohi/example --free-only
 uv run --script scripts/services.py plan --repo yohi/example --service codeql --mode default --output /tmp/codeql-plan.json
-uv run --script scripts/services.py apply --repo yohi/example --plan /tmp/codeql-plan.json --approve APPROVED_PLAN_DIGEST
 uv run --script scripts/services.py verify --repo yohi/example --service codeql
 ```
+
+`apply` is intentionally not shown as an executable setup step: any mutation plan is blocked during Phase 2, and apply rejects writes even when given an old or recomputed digest.
 
 JSON is the default output; `--format text` prints a human-readable summary. Exit codes are `0` for a complete read or a revalidated `NO_CHANGE`, `2` for a rejected/failed operation, and `3` for a partial result, pending/blocked state, unconfirmed/failed selected-service verification, or manual setup guide. A manual guide is not an API execution failure. API authentication and rate-limit errors are reported without raw headers or response bodies.
 
@@ -46,9 +47,9 @@ The CLI inspects GitHub workflows, repository metadata, repository-level Actions
 
 ## CodeQL Plan / Apply / Verify
 
-`plan` captures repository full name, numeric ID, owner, visibility, current and target setup, API payload, required access, eligibility, creation/expiry timestamps, preconditions and residual risks. The digest covers the canonical plan body; it detects modification but is not human approval. Plan files contain no access tokens or Secret values.
+`plan` captures repository full name, numeric ID, owner, visibility, current and target setup, API payload, required access, eligibility, creation/expiry timestamps, preconditions and residual risks. Mutation plans are `BLOCKED` by the Phase 2 write hold. The digest covers the canonical plan body; it detects modification but is not human approval and cannot override the hold. Plan files contain no access tokens or Secret values.
 
-Every `.yml`/`.yaml` workflow must be retrieved and parse as a structurally supported Actions workflow before the CLI claims Advanced Setup is absent. YAML is parsed with the pinned safe loader; duplicate keys, merge keys, invalid structure, unreadable content, and unsupported/dynamic `uses` references fail closed. Direct CodeQL references or a direct `codeql` command are positive Advanced Setup evidence. Other `uses` references (including arbitrary reusable-workflow and composite-action names) and non-CodeQL `run` commands are not recursively executed or assumed harmless; absent trusted evidence, they yield `UNKNOWN` and block planning/application.
+Every `.yml`/`.yaml` workflow must be retrieved and parse as a structurally supported Actions workflow. YAML is parsed with the pinned safe loader; duplicate keys, merge keys, invalid structure, unreadable content, and unsupported/dynamic `uses` references fail closed. Direct CodeQL references or a direct `codeql` command are positive Advanced Setup evidence. Other `uses` references (including arbitrary reusable-workflow and composite-action names), non-CodeQL `run` commands, and an empty workflow inventory do not prove that external CI is absent; without independent confirmation, Advanced Setup is `UNKNOWN`. No enable/disable plan is applicable while that evidence is unresolved.
 
 The current default query payload is:
 
@@ -59,13 +60,13 @@ The current default query payload is:
 }
 ```
 
-Disable uses `{"state":"not-configured"}`. Existing state returns `NO_CHANGE` only after rechecking repository identity and current setup. Applying requires a consistent creation/expiry window and the exact digest after Human Owner approval. Immediately before the PATCH, the CLI rechecks expiry, identity and visibility, current Default Setup state, Advanced Setup evidence, entitlement, branch required checks, and each ruleset's detail response against its paginated list summary and ID. Parent rulesets are requested explicitly; incomplete or inaccessible inherited/detail data is `UNKNOWN`. Ambiguous branch-protection 404s are `UNKNOWN`. Disable is conservatively blocked when any branch-required check exists or an active ruleset contains required-status-check or code-scanning rules, because a CodeQL dependency cannot be excluded. Apply repeats this safety check even when a plan digest is valid. It never changes required checks or rulesets. An unknown entitlement, inaccessible protection/ruleset state, stale identity/state, expiry, or detected/unconfirmed Advanced Setup fails closed. HTTP 202 is `PENDING`; run `verify` later rather than polling indefinitely.
+The disable payload `{"state":"not-configured"}` remains in the plan schema for auditability, but no PATCH is issued in Phase 2. A revalidated `NO_CHANGE` remains read-only. The write hold is enforced again at apply before any API request for a mutation; an old plan or a recomputed digest cannot bypass it. Releasing the hold requires separate independent evidence and a later Owner decision. Ruleset/detail and branch-protection reads remain conservative: parent rulesets are requested explicitly, summary/detail identity and content are checked, incomplete or inaccessible inherited/detail data and ambiguous branch-protection 404s are `UNKNOWN`. Existing required checks/rulesets are never changed.
 
 The GitHub Code Scanning analyses response exposes ref, commit, tool, category, and error fields, but does not establish whether a matching CodeQL row was produced by the current Default Setup or Advanced Setup. Matching rows are reported individually (including observed error state); overall Default Setup analysis remains `UNKNOWN` with a provenance hold. The CLI does not infer provenance from category or analysis key. `verify --service codeql` exits nonzero for unconfirmed, failed, pending, or blocked verification; errors from unselected services do not determine the selected-service result.
 
 Codecov registration and a returned coverage report do not by themselves establish a successful coverage result. When coverage result is `UNKNOWN`, `FAIL`, or otherwise not confirmed as `PASS`, selected-service verification remains partial/nonzero. If workflow inventory is unavailable, workflow presence and execution are explicitly `UNKNOWN`, not absent or `NOT_RUN`.
 
-GitHub's REST API currently documents `GET` and `PATCH /repos/{owner}/{repo}/code-scanning/default-setup`. Classic PATs need `repo` for public/private access or `public_repo` for public-only access. For fine-grained credentials, use the API's `X-Accepted-GitHub-Permissions` response and grant only the required access. This CLI does not change credentials or required checks. Public repositories are treated as eligible; personal private repositories are `NOT_APPLICABLE`; organization-private entitlement is `UNKNOWN` and blocks enabling.
+GitHub's REST API documents `GET` and `PATCH /repos/{owner}/{repo}/code-scanning/default-setup`; this CLI currently uses read-only operations only. Classic PATs need `repo` for public/private access or `public_repo` for public-only access. For fine-grained credentials, use the API's `X-Accepted-GitHub-Permissions` response and grant only the required access. This CLI does not change credentials or required checks. Public repositories are treated as eligible; personal private repositories are `NOT_APPLICABLE`; organization-private entitlement is `UNKNOWN` and blocks enabling.
 
 ## Codecov OIDC
 

@@ -115,7 +115,72 @@ class ServiceManagement(unittest.TestCase):
         clear = [{"path": ".github/workflows/test.yml",
                   "text": "jobs:\n  test:\n    steps: []\n"}]
         self.assertEqual(services.advanced_setup_state(direct), "ENABLED")
-        self.assertEqual(services.advanced_setup_state(clear), "NOT_CONFIGURED")
+        self.assertEqual(services.advanced_setup_state(clear), "UNKNOWN")
+
+    def test_empty_workflow_inventory_is_unknown_for_external_codeql(self):
+        api = FakeAPI({
+            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+                ([{"type": "file", "name": "README.md",
+                   "path": ".github/workflows/README.md"}], {}, 200),
+        })
+        workflows, inventory_state = services.workflow_inventory(api, "yohi", "example", "main")
+        self.assertEqual(inventory_state, "NOT_CONFIGURED")
+        self.assertEqual(workflows, [])
+        self.assertEqual(services.advanced_setup_state(workflows), "UNKNOWN")
+
+    def test_codeql_plan_holds_remote_mutations_even_with_no_local_workflow(self):
+        plan = services.create_codeql_plan(
+            {"id": 7, "full_name": "yohi/example", "owner": "yohi", "visibility": "public"},
+            {"state": "not-configured"}, "configured", False, "ENABLED",
+            now=1_800_000_000,
+            required_checks_snapshot={
+                "state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
+                "branch_required_checks": {"contexts": [], "checks": []}, "rulesets": [],
+            },
+        )
+        self.assertEqual(plan["body"]["operation"], "BLOCKED")
+        self.assertIn("hold", plan["body"]["operation_reason"].lower())
+
+    def test_codeql_plan_blocks_when_inventory_contains_only_non_workflow_files(self):
+        repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
+                      "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
+        api = FakeAPI({
+            "/repos/yohi/example": (repository, {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+                ([{"type": "file", "name": "README.md",
+                   "path": ".github/workflows/README.md"}], {}, 200),
+            "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
+            "/repos/yohi/example/branches/main/protection/required_status_checks":
+                ({"contexts": [], "checks": []}, {}, 200),
+            "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1": ([], {}, 200),
+        })
+        plan = services.codeql_plan("yohi/example", api, "configured")
+        self.assertEqual(plan["body"]["advanced_setup_state"], "UNKNOWN")
+        self.assertEqual(plan["body"]["operation"], "BLOCKED")
+        self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
+
+    def test_recomputed_digest_cannot_release_old_apply_plan_from_write_hold(self):
+        plan = services.create_codeql_plan(
+            {"id": 7, "full_name": "yohi/example", "owner": "yohi", "visibility": "public"},
+            {"state": "not-configured"}, "configured", False, "ENABLED",
+            now=1_800_000_000,
+            required_checks_snapshot={
+                "state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
+                "branch_required_checks": {"contexts": [], "checks": []}, "rulesets": [],
+            },
+        )
+        plan["body"]["operation"] = "APPLY"
+        plan["body"]["operation_reason"] = None
+        plan["digest"] = services.plan_digest(plan["body"])
+        repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
+                      "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
+        api = FakeAPI({
+            "/repos/yohi/example": (repository, {}, 200),
+            "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
+        })
+        with self.assertRaisesRegex(services.Rejected, "hold"):
+            services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
+        self.assertEqual([call[1] for call in api.calls], ["GET", "GET"])
 
     def test_external_run_and_direct_codeql_command_are_not_mistaken_for_absence(self):
         external = [{"path": ".github/workflows/ci.yml",
@@ -186,9 +251,9 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
                 services.APIError(403),
         })
-        with self.assertRaises(services.APIError):
+        with self.assertRaisesRegex(services.Rejected, "blocked"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
-        self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
+        self.assertFalse(api.calls)
 
     def test_codeql_apply_rejects_indirect_reusable_workflow_without_patch(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
@@ -210,7 +275,7 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example/contents/.github/workflows/ci.yml?ref=main":
                 ({"encoding": "base64", "content": content}, {}, 200),
         })
-        with self.assertRaisesRegex(services.Rejected, "unconfirmed"):
+        with self.assertRaisesRegex(services.Rejected, "blocked"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
         self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
 
@@ -368,7 +433,7 @@ class ServiceManagement(unittest.TestCase):
         )
         self.assertEqual(plan["body"]["operation"], "BLOCKED")
 
-    def test_codeql_apply_rejects_changed_ruleset_conditions_without_patch(self):
+    def test_codeql_apply_hold_rejects_mutation_before_ruleset_write(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         original_ruleset = {
@@ -405,11 +470,11 @@ class ServiceManagement(unittest.TestCase):
                    ("id", "name", "source", "source_type", "enforcement", "target")}], {}, 200),
             "/repos/yohi/example/rulesets/17?includes_parents=true": (changed_ruleset, {}, 200),
         })
-        with self.assertRaisesRegex(services.Rejected, "changed"):
+        with self.assertRaisesRegex(services.Rejected, "blocked"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
         self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
 
-    def test_codeql_disable_applies_only_with_complete_empty_required_checks(self):
+    def test_codeql_disable_plan_is_held_even_with_complete_empty_required_checks(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         snapshot = {"state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
@@ -419,25 +484,12 @@ class ServiceManagement(unittest.TestCase):
             "not-configured", False, "ENABLED", now=1_800_000_000,
             required_checks_snapshot=snapshot,
         )
-        self.assertEqual(plan["body"]["operation"], "APPLY")
-        api = FakeAPI({
-            "/repos/yohi/example": (repository, {}, 200),
-            "/repos/yohi/example/code-scanning/default-setup":
-                ({"state": "configured", "query_suite": "default"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
-                ([], {}, 200),
-            "/repos/yohi/example/branches/main/protection/required_status_checks":
-                ({"contexts": [], "checks": []}, {}, 200),
-            "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
-                ([], {}, 200),
-            ("PATCH", "/repos/yohi/example/code-scanning/default-setup"): (None, {}, 202),
-        })
-        result = services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
-        self.assertEqual(result["result"], "PENDING")
-        self.assertEqual(
-            [call[2] for call in api.calls if call[1] == "PATCH"],
-            [{"state": "not-configured"}],
-        )
+        self.assertEqual(plan["body"]["operation"], "BLOCKED")
+        self.assertIn("hold", plan["body"]["operation_reason"].lower())
+        api = FakeAPI({})
+        with self.assertRaisesRegex(services.Rejected, "blocked"):
+            services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
+        self.assertFalse(api.calls)
 
     def test_approved_digest_cannot_override_required_check_disable_hold(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
@@ -462,7 +514,7 @@ class ServiceManagement(unittest.TestCase):
                 ({"contexts": ["CodeQL"], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1": ([], {}, 200),
         })
-        with self.assertRaisesRegex(services.Rejected, "required"):
+        with self.assertRaisesRegex(services.Rejected, "hold"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
         self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
 
@@ -491,7 +543,7 @@ class ServiceManagement(unittest.TestCase):
         with self.assertRaisesRegex(services.Rejected, "expiry"):
             services.apply_codeql_plan(plan, plan["digest"], FakeAPI({}), now=1_800_000_001)
 
-    def test_codeql_apply_rechecks_expiry_immediately_before_patch(self):
+    def test_codeql_apply_mutation_hold_prevents_patch(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         checks = {"state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
@@ -508,12 +560,11 @@ class ServiceManagement(unittest.TestCase):
                 ({"contexts": [], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1": ([], {}, 200),
         })
-        clock_values = iter([1_800_000_001, plan["body"]["expires_at"] + 1])
-        with self.assertRaisesRegex(services.Rejected, "expired"):
+        with self.assertRaisesRegex(services.Rejected, "blocked"):
             services.apply_codeql_plan(
-                plan, plan["digest"], api, clock=lambda: next(clock_values)
+                plan, plan["digest"], api, now=1_800_000_001
             )
-        self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
+        self.assertFalse(api.calls)
 
     def test_codeql_no_change_rechecks_identity_and_current_state(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
@@ -830,8 +881,10 @@ class ServiceManagement(unittest.TestCase):
         }
         plan = services.create_codeql_plan(**common)
         self.assertEqual(plan["body"]["operation"], "NO_CHANGE")
-        with self.assertRaises(services.Rejected):
-            services.create_codeql_plan(**{**common, "target": "not-configured", "advanced_setup": True})
+        held = services.create_codeql_plan(
+            **{**common, "target": "not-configured", "advanced_setup": True}
+        )
+        self.assertEqual(held["body"]["operation"], "BLOCKED")
 
     def test_private_personal_repository_is_not_applicable(self):
         plan = services.create_codeql_plan(
@@ -995,7 +1048,7 @@ class ServiceManagement(unittest.TestCase):
         codecov.assert_called_once()
         sonar.assert_called_once()
 
-    def test_codeql_approved_mock_apply_returns_pending_for_202(self):
+    def test_codeql_mutating_mock_apply_is_held_before_api_call(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         checks = {"state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
@@ -1003,19 +1056,10 @@ class ServiceManagement(unittest.TestCase):
         plan = services.create_codeql_plan(repository, {"state": "not-configured"}, "configured",
                                            False, "ENABLED", now=1_800_000_000,
                                            required_checks_snapshot=checks)
-        api = FakeAPI({
-            "/repos/yohi/example": (repository, {}, 200),
-            "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
-            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1": ([], {}, 200),
-            "/repos/yohi/example/branches/main/protection/required_status_checks":
-                ({"contexts": [], "checks": []}, {}, 200),
-            "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1": ([], {}, 200),
-            ("PATCH", "/repos/yohi/example/code-scanning/default-setup"):
-                (None, {}, 202),
-        })
-        result = services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
-        self.assertEqual(result, {"result": "PENDING", "configuration": "PENDING"})
-        self.assertEqual(api.calls[-1][2], {"state": "configured", "query_suite": "default"})
+        api = FakeAPI({})
+        with self.assertRaisesRegex(services.Rejected, "blocked"):
+            services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
+        self.assertFalse(api.calls)
 
     def test_codeql_apply_rejects_unapproved_or_stale_plan_without_patch(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
@@ -1029,6 +1073,9 @@ class ServiceManagement(unittest.TestCase):
         with self.assertRaisesRegex(services.Rejected, "approved"):
             services.apply_codeql_plan(plan, "wrong", api, now=1_800_000_001)
         self.assertFalse(api.calls)
+        plan["body"]["operation"] = "APPLY"
+        plan["body"]["operation_reason"] = None
+        plan["digest"] = services.plan_digest(plan["body"])
         stale_api = FakeAPI({
             "/repos/yohi/example": (repository, {}, 200),
             "/repos/yohi/example/code-scanning/default-setup": ({"state": "configured"}, {}, 200),
@@ -1064,7 +1111,12 @@ class ServiceManagement(unittest.TestCase):
         with self.assertRaisesRegex(services.Rejected, "expired"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=plan["body"]["expires_at"] + 1)
         changed = {**repository, "id": 8}
-        api = FakeAPI({"/repos/yohi/example": (changed, {}, 200)})
+        plan["body"]["operation"] = "APPLY"
+        plan["body"]["operation_reason"] = None
+        plan["digest"] = services.plan_digest(plan["body"])
+        api = FakeAPI({
+            "/repos/yohi/example": (changed, {}, 200),
+        })
         with self.assertRaisesRegex(services.Rejected, "identity changed"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
 
@@ -1080,7 +1132,8 @@ class ServiceManagement(unittest.TestCase):
             },
         )
         self.assertEqual(disable["body"]["payload"], {"state": "not-configured"})
-        self.assertEqual(disable["body"]["operation"], "APPLY")
+        self.assertEqual(disable["body"]["operation"], "BLOCKED")
+        self.assertIn("hold", disable["body"]["operation_reason"].lower())
         no_change = services.create_codeql_plan(
             repository, {"state": "configured", "query_suite": "default"},
             "configured", False, "UNKNOWN", now=1_800_000_000,
