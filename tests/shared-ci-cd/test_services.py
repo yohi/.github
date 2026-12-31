@@ -1,5 +1,6 @@
-import importlib.util
+import base64
 import contextlib
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -68,6 +69,7 @@ class ServiceManagement(unittest.TestCase):
         }]
         self.assertEqual(services.workflow_state("codeql", workflows)["workflow"], "DISABLED")
         self.assertFalse(services.has_advanced_codeql(workflows))
+        self.assertEqual(services.advanced_setup_state(workflows), "UNKNOWN")
 
     def test_common_codeql_reference_is_advanced_setup_evidence(self):
         workflows = [{
@@ -93,6 +95,35 @@ class ServiceManagement(unittest.TestCase):
             ],
         )
         self.assertTrue(services.has_advanced_codeql(workflow))
+
+    def test_indirect_reusable_and_composite_references_are_unknown_not_absent(self):
+        for reference in (
+            "someone/ci/.github/workflows/security.yml@v1",
+            "./.github/actions/security-wrapper",
+        ):
+            workflow = [{
+                "path": ".github/workflows/ci.yml",
+                "text": f"jobs:\n  scan:\n    uses: {reference}\n",
+            }]
+            with self.subTest(reference=reference):
+                self.assertEqual(services.advanced_setup_state(workflow), "UNKNOWN")
+
+    def test_advanced_setup_state_preserves_direct_positive_and_clear_negative(self):
+        direct = [{"path": ".github/workflows/codeql.yml",
+                   "text": "jobs:\n  scan:\n    steps:\n"
+                           "      - uses: github/codeql-action/init@v4\n"}]
+        clear = [{"path": ".github/workflows/test.yml",
+                  "text": "jobs:\n  test:\n    steps: []\n"}]
+        self.assertEqual(services.advanced_setup_state(direct), "ENABLED")
+        self.assertEqual(services.advanced_setup_state(clear), "NOT_CONFIGURED")
+
+    def test_external_run_and_direct_codeql_command_are_not_mistaken_for_absence(self):
+        external = [{"path": ".github/workflows/ci.yml",
+                     "text": "jobs:\n  scan:\n    steps:\n      - run: ./scripts/security.sh\n"}]
+        direct = [{"path": ".github/workflows/ci.yml",
+                   "text": "jobs:\n  scan:\n    steps:\n      - run: codeql database analyze db\n"}]
+        self.assertEqual(services.advanced_setup_state(external), "UNKNOWN")
+        self.assertEqual(services.advanced_setup_state(direct), "ENABLED")
 
     def test_workflow_inventory_rejects_unparseable_workflow(self):
         api = FakeAPI({
@@ -159,6 +190,30 @@ class ServiceManagement(unittest.TestCase):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
         self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
 
+    def test_codeql_apply_rejects_indirect_reusable_workflow_without_patch(self):
+        repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
+                      "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
+        checks = {"state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
+                  "branch_required_checks": {"contexts": [], "checks": []}, "rulesets": []}
+        plan = services.create_codeql_plan(
+            repository, {"state": "not-configured"}, "configured", False, "ENABLED",
+            now=1_800_000_000, required_checks_snapshot=checks,
+        )
+        workflow = "jobs:\n  scan:\n    uses: someone/ci/.github/workflows/security.yml@v1\n"
+        content = base64.b64encode(workflow.encode()).decode()
+        api = FakeAPI({
+            "/repos/yohi/example": (repository, {}, 200),
+            "/repos/yohi/example/code-scanning/default-setup":
+                ({"state": "not-configured"}, {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+                ([{"type": "file", "name": "ci.yml", "path": ".github/workflows/ci.yml"}], {}, 200),
+            "/repos/yohi/example/contents/.github/workflows/ci.yml?ref=main":
+                ({"encoding": "base64", "content": content}, {}, 200),
+        })
+        with self.assertRaisesRegex(services.Rejected, "unconfirmed"):
+            services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
+        self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
+
     def test_inspection_marks_advanced_setup_unknown_when_workflows_are_unavailable(self):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"type": "Organization"}}
@@ -181,6 +236,9 @@ class ServiceManagement(unittest.TestCase):
     def test_ruleset_snapshot_preserves_full_rules_and_conditions(self):
         ruleset = {
             "id": 17,
+            "name": "scan",
+            "source": "yohi",
+            "source_type": "Repository",
             "enforcement": "active",
             "target": "branch",
             "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
@@ -193,11 +251,48 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example/branches/main/protection/required_status_checks":
                 ({"contexts": [], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
-                ([ruleset], {}, 200),
+                ([{"id": 17, "name": "scan", "source": "yohi", "source_type": "Repository",
+                   "enforcement": "active", "target": "branch"}], {}, 200),
+            "/repos/yohi/example/rulesets/17?includes_parents=true":
+                (ruleset, {}, 200),
         })
         snapshot = services.read_required_checks_snapshot(api, "yohi", "example", "main")
         self.assertEqual(snapshot["rulesets"][0]["conditions"], ruleset["conditions"])
         self.assertEqual(snapshot["rulesets"][0]["rules"], ruleset["rules"])
+
+    def test_ruleset_detail_failure_or_id_mismatch_keeps_snapshot_unknown(self):
+        summary = {"id": 17, "name": "scan", "source": "yohi", "source_type": "Organization",
+                   "enforcement": "active", "target": "branch"}
+        for detail in (services.APIError(403), {"id": 18, "enforcement": "active",
+                                               "target": "branch", "conditions": {}, "rules": []}):
+            api = FakeAPI({
+                "/repos/yohi/example/branches/main/protection/required_status_checks":
+                    ({"contexts": [], "checks": []}, {}, 200),
+                "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
+                    ([summary], {}, 200),
+                "/repos/yohi/example/rulesets/17?includes_parents=true":
+                    detail if isinstance(detail, Exception) else (detail, {}, 200),
+            })
+            snapshot = services.read_required_checks_snapshot(api, "yohi", "example", "main")
+            with self.subTest(detail=detail):
+                self.assertEqual(snapshot["state"], "UNKNOWN")
+                self.assertIsNone(snapshot["rulesets"])
+
+    def test_ruleset_summary_and_detail_conflict_keeps_snapshot_unknown(self):
+        summary = {"id": 17, "name": "scan", "source": "yohi", "source_type": "Repository",
+                   "enforcement": "active", "target": "branch", "conditions": {},
+                   "rules": [{"type": "creation"}]}
+        detail = {**summary, "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}}
+        api = FakeAPI({
+            "/repos/yohi/example/branches/main/protection/required_status_checks":
+                ({"contexts": [], "checks": []}, {}, 200),
+            "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
+                ([summary], {}, 200),
+            "/repos/yohi/example/rulesets/17?includes_parents=true": (detail, {}, 200),
+        })
+        snapshot = services.read_required_checks_snapshot(api, "yohi", "example", "main")
+        self.assertEqual(snapshot["state"], "UNKNOWN")
+        self.assertIsNone(snapshot["rulesets"])
 
     def test_ambiguous_branch_protection_404_keeps_snapshot_unknown(self):
         api = FakeAPI({
@@ -277,7 +372,8 @@ class ServiceManagement(unittest.TestCase):
         repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
                       "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
         original_ruleset = {
-            "id": 17, "enforcement": "active", "target": "branch",
+            "id": 17, "name": "rules", "source": "yohi", "source_type": "Repository",
+            "enforcement": "active", "target": "branch",
             "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
             "rules": [{"type": "creation"}],
         }
@@ -285,7 +381,9 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example/branches/main/protection/required_status_checks":
                 ({"contexts": [], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
-                ([original_ruleset], {}, 200),
+                ([{key: original_ruleset[key] for key in
+                   ("id", "name", "source", "source_type", "enforcement", "target")}], {}, 200),
+            "/repos/yohi/example/rulesets/17?includes_parents=true": (original_ruleset, {}, 200),
         })
         snapshot = services.read_required_checks_snapshot(snapshot_api, "yohi", "example", "main")
         plan = services.create_codeql_plan(
@@ -303,7 +401,9 @@ class ServiceManagement(unittest.TestCase):
             "/repos/yohi/example/branches/main/protection/required_status_checks":
                 ({"contexts": [], "checks": []}, {}, 200),
             "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1":
-                ([changed_ruleset], {}, 200),
+                ([{key: changed_ruleset[key] for key in
+                   ("id", "name", "source", "source_type", "enforcement", "target")}], {}, 200),
+            "/repos/yohi/example/rulesets/17?includes_parents=true": (changed_ruleset, {}, 200),
         })
         with self.assertRaisesRegex(services.Rejected, "changed"):
             services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
@@ -338,6 +438,33 @@ class ServiceManagement(unittest.TestCase):
             [call[2] for call in api.calls if call[1] == "PATCH"],
             [{"state": "not-configured"}],
         )
+
+    def test_approved_digest_cannot_override_required_check_disable_hold(self):
+        repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
+                      "visibility": "public", "owner": {"login": "yohi", "type": "Organization"}}
+        checks = {"state": "ENABLED", "branch": "main", "branch_protection": "ENABLED",
+                  "branch_required_checks": {"contexts": ["CodeQL"], "checks": []}, "rulesets": []}
+        plan = services.create_codeql_plan(
+            repository, {"state": "configured", "query_suite": "default"},
+            "not-configured", False, "ENABLED", now=1_800_000_000,
+            required_checks_snapshot=checks,
+        )
+        plan["body"]["operation"] = "APPLY"
+        plan["body"]["operation_reason"] = None
+        plan["digest"] = services.plan_digest(plan["body"])
+        api = FakeAPI({
+            "/repos/yohi/example": (repository, {}, 200),
+            "/repos/yohi/example/code-scanning/default-setup":
+                ({"state": "configured", "query_suite": "default"}, {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+                ([], {}, 200),
+            "/repos/yohi/example/branches/main/protection/required_status_checks":
+                ({"contexts": ["CodeQL"], "checks": []}, {}, 200),
+            "/repos/yohi/example/rulesets?includes_parents=true&per_page=100&page=1": ([], {}, 200),
+        })
+        with self.assertRaisesRegex(services.Rejected, "required"):
+            services.apply_codeql_plan(plan, plan["digest"], api, now=1_800_000_001)
+        self.assertFalse(any(method == "PATCH" for _, method, _ in api.calls))
 
     def test_blocked_codeql_disable_plan_cannot_issue_patch(self):
         repository = {"id": 7, "full_name": "yohi/example", "owner": "yohi", "visibility": "public"}
@@ -431,10 +558,26 @@ class ServiceManagement(unittest.TestCase):
                    "commit_sha": "head-sha", "error": None, "created_at": "now"}], {}, 200),
         })
         result = services.codeql_analysis_state(api, "yohi", "example", "main")
-        self.assertEqual(result["state"], "PASS")
-        self.assertEqual(result["tool"], "CodeQL")
-        self.assertEqual(result["ref"], "refs/heads/main")
-        self.assertEqual(result["commit_sha"], "head-sha")
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertEqual(result["reason_code"], "ANALYSIS_PROVENANCE_UNAVAILABLE")
+        self.assertEqual(result["observed_analyses"][0]["commit_sha"], "head-sha")
+
+    def test_codeql_analysis_aggregates_multiple_current_rows_without_hiding_failure(self):
+        rows = [
+            {"tool": {"name": "CodeQL"}, "ref": "refs/heads/main",
+             "commit_sha": "head-sha", "error": "", "category": "language:python"},
+            {"tool": {"name": "CodeQL"}, "ref": "refs/heads/main",
+             "commit_sha": "head-sha", "error": "database failed", "category": "language:go"},
+        ]
+        api = FakeAPI({
+            "/repos/yohi/example/commits/main": ({"sha": "head-sha"}, {}, 200),
+            "/repos/yohi/example/code-scanning/analyses?per_page=100&page=1": (rows, {}, 200),
+        })
+        result = services.codeql_analysis_state(api, "yohi", "example", "main")
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertEqual(result["reason_code"], "ANALYSIS_PROVENANCE_UNAVAILABLE")
+        self.assertEqual([row["state"] for row in result["observed_analyses"]], ["PASS", "FAIL"])
+
 
     def test_codeql_analysis_ignores_other_tools_and_stale_commits(self):
         for row in (
@@ -458,8 +601,9 @@ class ServiceManagement(unittest.TestCase):
                    "commit_sha": "head-sha", "error": "database initialization failed"}], {}, 200),
         })
         result = services.codeql_analysis_state(api, "yohi", "example", "main")
-        self.assertEqual(result["state"], "FAIL")
-        self.assertEqual(result["reason_code"], "ANALYSIS_ERROR")
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertEqual(result["reason_code"], "ANALYSIS_PROVENANCE_UNAVAILABLE")
+        self.assertEqual(result["observed_analyses"][0]["state"], "FAIL")
 
     def test_codeql_analysis_permission_error_remains_unknown(self):
         metadata = {"visibility": "public", "default_branch": "main",
@@ -491,6 +635,50 @@ class ServiceManagement(unittest.TestCase):
             ),
             "PARTIAL",
         )
+        self.assertEqual(
+            services.service_verification_status(
+                {"configuration": "ENABLED", "coverage": {"state": "ENABLED", "result": "UNKNOWN"}}
+            ),
+            "PARTIAL",
+        )
+
+    def test_selected_codecov_unknown_coverage_is_partial_but_unrelated_failure_isolated(self):
+        inspection = {"status": "PARTIAL", "services": {
+            "codecov": {"configuration": "ENABLED", "workflow": "ENABLED",
+                        "coverage": {"state": "ENABLED", "result": "UNKNOWN"}},
+            "codeql": {"configuration": "UNKNOWN"},
+        }}
+        with patch.object(services, "inspect_repository", return_value=inspection):
+            result = services.verify("yohi/example", FakeAPI({}), "codecov")
+        self.assertEqual(result["status"], "PARTIAL")
+
+    def test_selected_unconfigured_codecov_is_complete_when_read_is_confirmed(self):
+        inspection = {"status": "PARTIAL", "services": {
+            "codecov": {"configuration": "NOT_CONFIGURED", "workflow": "DISABLED",
+                        "execution": {"state": "NOT_RUN"}},
+            "codeql": {"configuration": "UNKNOWN"},
+        }}
+        with patch.object(services, "inspect_repository", return_value=inspection):
+            result = services.verify("yohi/example", FakeAPI({}), "codecov")
+        self.assertEqual(result["status"], "COMPLETE")
+
+    def test_unavailable_workflow_inventory_marks_codecov_workflow_and_execution_unknown(self):
+        repository = {"id": 7, "full_name": "yohi/example", "default_branch": "main",
+                      "visibility": "public", "owner": {"type": "Organization"}}
+        api = FakeAPI({
+            "/repos/yohi/example": (repository, {}, 200),
+            "/repos/yohi/example/contents/.github/workflows?ref=main&per_page=100&page=1":
+                services.APIError(403),
+            "/repos/yohi/example/actions/secrets?per_page=100&page=1": ({"secrets": []}, {}, 200),
+            "/repos/yohi/example/actions/variables?per_page=100&page=1": ({"variables": []}, {}, 200),
+            "/repos/yohi/example/contents/codecov.yml?ref=main": services.APIError(404),
+            "/user/installations?per_page=100&page=1": ({"installations": []}, {}, 200),
+            "/repos/yohi/example/code-scanning/default-setup": ({"state": "not-configured"}, {}, 200),
+        })
+        result = services.inspect_repository("yohi/example", api, env={})
+        codecov = result["services"]["codecov"]
+        self.assertEqual(codecov["workflow"], "UNKNOWN")
+        self.assertEqual(codecov["execution"]["state"], "UNKNOWN")
 
     def test_verify_partial_status_returns_nonzero_cli_exit(self):
         result = {"repository": "yohi/example", "service": "codeql", "status": "PARTIAL",
