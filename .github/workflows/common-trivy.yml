@@ -26,6 +26,8 @@ jobs:
           scan-ref: .
           scanners: vuln,misconfig
           severity: HIGH,CRITICAL
+          # Required: trivy-action otherwise ignores `severity` for SARIF output.
+          limit-severities-for-sarif: true
           ignore-unfixed: false
           exit-code: '1'
           format: sarif
